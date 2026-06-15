@@ -909,6 +909,67 @@ export default function App() {
     e.target.value = '';
   };
 
+  const triggerImportFiles = async (folderKey) => {
+    if (typeof window !== 'undefined' && window.showOpenFilePicker) {
+      try {
+        const fileHandles = await window.showOpenFilePicker({
+          multiple: true,
+          id: 'weekly-review-import',
+          types: [
+            {
+              description: 'Markdown & Text Files',
+              accept: {
+                'text/markdown': ['.md'],
+                'text/plain': ['.txt']
+              }
+            }
+          ]
+        });
+
+        if (!fileHandles || fileHandles.length === 0) return;
+
+        showNotification(`Importing ${fileHandles.length} files...`, 'info');
+        let successCount = 0;
+
+        for (const handle of fileHandles) {
+          try {
+            const file = await handle.getFile();
+            const content = await file.text();
+            const res = await fetch('/api/files', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                folder: folderKey,
+                file: file.name,
+                content
+              })
+            });
+            const data = await res.json();
+            if (data.success) {
+              successCount++;
+            }
+          } catch (err) {
+            console.error(`Failed to upload file from handle:`, err);
+          }
+        }
+
+        showNotification(`Successfully imported ${successCount} files!`, 'success');
+        loadAllDirectories();
+        loadTodos();
+        loadReportInsights();
+      } catch (err) {
+        if (err.name !== 'AbortError') {
+          console.error('File System Access API uploader failed, falling back:', err);
+          const uploader = document.getElementById('raw-file-uploader');
+          if (uploader) uploader.click();
+        }
+      }
+    } else {
+      const uploader = document.getElementById('raw-file-uploader');
+      if (uploader) uploader.click();
+    }
+  };
+
   const createNewFileInFolder = async (folderKey) => {
     let defaultName = 'new_file.md';
     if (folderKey === 'todosFolder') {
@@ -1067,7 +1128,7 @@ export default function App() {
       return (
         <React.Fragment key="import">
           <button 
-            onClick={(e) => { e.stopPropagation(); document.getElementById('raw-file-uploader').click(); }} 
+            onClick={(e) => { e.stopPropagation(); triggerImportFiles(folderKey); }} 
             style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '11px', padding: '2px 4px', borderRadius: '3px' }} 
             title="Import files"
           >
@@ -1355,7 +1416,7 @@ export default function App() {
                           setOpenEllipsisFolder(null); // close menu
                           if (action.id === 'newFile') createNewFileInFolder(folderKey);
                           else if (action.id === 'deleteAll') deleteAllFilesInFolder(folderKey, filesList, e);
-                          else if (action.id === 'import') document.getElementById('raw-file-uploader').click();
+                          else if (action.id === 'import') triggerImportFiles(folderKey);
                           else if (action.id === 'generate') generateTodosFromLogs();
                         }}
                         style={{ color: action.color || 'inherit' }}
