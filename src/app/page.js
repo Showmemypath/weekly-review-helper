@@ -144,6 +144,21 @@ export default function App() {
   // Open Tabs Management Menu state
   const [isTabMenuOpen, setIsTabMenuOpen] = useState(false);
 
+  // Batch selection states
+  const [batchSelectModes, setBatchSelectModes] = useState({
+    rawLogsFolder: false,
+    trimmedLogsFolder: false,
+    reflectionsFolder: false,
+    todosFolder: false
+  });
+
+  const [selectedFiles, setSelectedFiles] = useState({
+    rawLogsFolder: [],
+    trimmedLogsFolder: [],
+    reflectionsFolder: [],
+    todosFolder: []
+  });
+
   // Persistence Effects
   useEffect(() => {
     localStorage.setItem('helper_sort_orders', JSON.stringify(sortOrders));
@@ -183,14 +198,62 @@ export default function App() {
     showNotification('Closed other tabs');
   };
 
+  // Filename date parsing helper
+  const parseFilenameDate = (name) => {
+    const months = {
+      january: 0, jan: 0,
+      february: 1, feb: 1,
+      march: 2, mar: 2,
+      april: 3, apr: 3,
+      may: 4,
+      june: 5, jun: 5,
+      july: 6, jul: 6,
+      august: 7, aug: 7,
+      september: 8, sep: 8, sept: 8,
+      october: 9, oct: 9,
+      november: 10, nov: 10,
+      december: 11, dec: 11
+    };
+    const match = name.match(/^([a-zA-Z]+)\s+(\d+)/);
+    if (match) {
+      const monthStr = match[1].toLowerCase();
+      const dayNum = parseInt(match[2], 10);
+      if (monthStr in months && !isNaN(dayNum)) {
+        return { month: months[monthStr], day: dayNum, valid: true };
+      }
+    }
+    return { valid: false };
+  };
+
   // File Sorting helper function
   const sortFiles = (files, order) => {
     if (!files) return [];
     const sorted = [...files];
+
+    const compareNames = (aName, bName) => {
+      const da = parseFilenameDate(aName);
+      const db = parseFilenameDate(bName);
+
+      if (da.valid && db.valid) {
+        if (da.month !== db.month) {
+          return da.month - db.month;
+        }
+        if (da.day !== db.day) {
+          return da.day - db.day;
+        }
+      } else if (da.valid) {
+        return -1;
+      } else if (db.valid) {
+        return 1;
+      }
+      
+      return aName.localeCompare(bName, undefined, { numeric: true, sensitivity: 'base' });
+    };
+
     if (order === 'name-asc') {
-      sorted.sort((a, b) => a.name.localeCompare(b.name));
+      sorted.sort((a, b) => compareNames(a.name, b.name));
     } else if (order === 'name-desc') {
-      sorted.sort((a, b) => b.name.localeCompare(a.name));
+      sorted.sort((a, b) => compareNames(b.name, a.name));
     } else if (order === 'mtime-asc') {
       sorted.sort((a, b) => new Date(a.mtime) - new Date(b.mtime));
     } else if (order === 'mtime-desc') {
@@ -1029,9 +1092,122 @@ export default function App() {
     return null;
   };
 
+  // Batch selection handlers
+  const toggleFileSelection = (folderKey, fileName, e) => {
+    if (e) e.stopPropagation();
+    setSelectedFiles(prev => {
+      const current = prev[folderKey] || [];
+      const updated = current.includes(fileName)
+        ? current.filter(name => name !== fileName)
+        : [...current, fileName];
+      return { ...prev, [folderKey]: updated };
+    });
+  };
+
+  const deleteSelectedFiles = async (folderKey, e) => {
+    if (e) e.stopPropagation();
+    const list = selectedFiles[folderKey] || [];
+    if (list.length === 0) return;
+
+    setConfirmDialog({
+      isOpen: true,
+      title: "Confirm Batch Deletion",
+      message: `Are you sure you want to delete the ${list.length} selected file(s)? This cannot be undone.`,
+      onConfirm: async () => {
+        let deleted = 0;
+        for (const fileName of list) {
+          try {
+            const res = await fetch(`/api/files?folder=${folderKey}&file=${fileName}`, {
+              method: 'DELETE'
+            });
+            const data = await res.json();
+            if (data.success) {
+              deleted++;
+              const tabId = `${folderKey}:${fileName}`;
+              setOpenTabs(prev => {
+                const updated = prev.filter(t => t !== tabId);
+                if (activeTab === tabId) {
+                  if (updated.length > 0) setActiveTab(updated[updated.length - 1]);
+                  else setActiveTab('dashboard');
+                }
+                return updated;
+              });
+
+              if (viewedFileName === fileName && viewedFileFolder === folderKey) {
+                setViewedFileContent('');
+                setViewedFileName('');
+                setViewedFileFolder('');
+                setIsEditingFile(false);
+              }
+            }
+          } catch (err) {
+            console.error(`Failed to delete ${fileName}:`, err);
+          }
+        }
+        showNotification(`Deleted ${deleted} of ${list.length} file(s).`, 'success');
+        
+        setSelectedFiles(prev => ({ ...prev, [folderKey]: [] }));
+        setBatchSelectModes(prev => ({ ...prev, [folderKey]: false }));
+
+        loadAllDirectories();
+        loadTodos();
+        loadReportInsights();
+      }
+    });
+  };
+
+  const renderFolderFileItem = (folderKey, file) => {
+    const isBatchMode = batchSelectModes[folderKey];
+    const isSelected = (selectedFiles[folderKey] || []).includes(file.name);
+
+    if (isBatchMode) {
+      return (
+        <div 
+          key={file.name} 
+          onClick={(e) => toggleFileSelection(folderKey, file.name, e)} 
+          style={{ fontSize: '12px', cursor: 'pointer', padding: '2px 6px', borderRadius: '3px', display: 'flex', alignItems: 'center', gap: '8px' }} 
+          className="file-item-hover"
+        >
+          <input 
+            type="checkbox" 
+            checked={isSelected}
+            onChange={() => {}} 
+            style={{ cursor: 'pointer', pointerEvents: 'none', width: '12px', height: '12px' }}
+          />
+          <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'flex', alignItems: 'center', gap: '5px', color: 'var(--text-main)' }}>
+            <i className="far fa-file-alt" style={{ fontSize: '11px', opacity: 0.5 }}></i> {file.name}
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <div 
+        key={file.name} 
+        onClick={() => openFile(folderKey, file.name)} 
+        style={{ fontSize: '12px', cursor: 'pointer', padding: '2px 6px', borderRadius: '3px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }} 
+        className="file-item-hover"
+      >
+        <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'flex', alignItems: 'center', gap: '5px', color: 'var(--text-main)' }}>
+          <i className="far fa-file-alt" style={{ fontSize: '11px', opacity: 0.5 }}></i> {file.name}
+        </div>
+        <button 
+          onClick={(e) => deleteFileFromFolder(folderKey, file.name, e)} 
+          style={{ background: 'transparent', border: 'none', color: '#ef4444', cursor: 'pointer', fontSize: '11px', padding: '2px' }} 
+          className="delete-btn" 
+          title="Delete"
+        >
+          <i className="fas fa-trash-alt"></i>
+        </button>
+      </div>
+    );
+  };
+
   const renderFolderHeaderActions = (folderKey, filesList, allActions) => {
     const pinned = pinnedActions[folderKey] || [];
     const isOpen = openEllipsisFolder === folderKey;
+    const isBatchMode = batchSelectModes[folderKey];
+    const selected = selectedFiles[folderKey] || [];
 
     const togglePin = (actionId, e) => {
       e.stopPropagation();
@@ -1050,6 +1226,48 @@ export default function App() {
     };
 
     const currentSort = sortOrders[folderKey] || 'name-desc';
+
+    if (isBatchMode) {
+      const allSelected = selected.length === filesList.length && filesList.length > 0;
+      return (
+        <div className="folder-header-container" style={{ display: 'flex', alignItems: 'center', gap: '6px' }} onClick={(e) => e.stopPropagation()}>
+          <div style={{ display: 'flex', gap: '4px', alignItems: 'center', opacity: 1 }} className="folder-actions">
+            <input 
+              type="checkbox" 
+              checked={allSelected}
+              onChange={(e) => {
+                e.stopPropagation();
+                setSelectedFiles(prev => ({
+                  ...prev,
+                  [folderKey]: e.target.checked ? filesList.map(f => f.name) : []
+                }));
+              }}
+              style={{ cursor: 'pointer', width: '12px', height: '12px' }}
+              title="Select all"
+            />
+            <button 
+              onClick={(e) => deleteSelectedFiles(folderKey, e)}
+              disabled={selected.length === 0}
+              style={{ background: 'transparent', border: 'none', color: '#ef4444', cursor: selected.length === 0 ? 'not-allowed' : 'pointer', fontSize: '11px', padding: '2px 4px', opacity: selected.length === 0 ? 0.4 : 1 }}
+              title="Delete selected files"
+            >
+              <i className="fas fa-trash-alt"></i> ({selected.length})
+            </button>
+            <button 
+              onClick={(e) => {
+                e.stopPropagation();
+                setBatchSelectModes(prev => ({ ...prev, [folderKey]: false }));
+                setSelectedFiles(prev => ({ ...prev, [folderKey]: [] }));
+              }}
+              style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '11px', padding: '2px 4px' }}
+              title="Cancel selection"
+            >
+              <i className="fas fa-times"></i>
+            </button>
+          </div>
+        </div>
+      );
+    }
 
     return (
       <div className="folder-header-container" style={{ display: 'flex', alignItems: 'center', gap: '2px' }} onClick={(e) => e.stopPropagation()}>
@@ -1115,7 +1333,7 @@ export default function App() {
                   <input 
                     type="checkbox" 
                     checked={isPinned} 
-                    onChange={() => {}} // handled by parent onClick
+                    onChange={() => {}} 
                     style={{ pointerEvents: 'none', cursor: 'pointer' }}
                   />
                 </div>
@@ -1135,7 +1353,6 @@ export default function App() {
                         onClick={(e) => {
                           e.stopPropagation();
                           setOpenEllipsisFolder(null); // close menu
-                          // Trigger action
                           if (action.id === 'newFile') createNewFileInFolder(folderKey);
                           else if (action.id === 'deleteAll') deleteAllFilesInFolder(folderKey, filesList, e);
                           else if (action.id === 'import') document.getElementById('raw-file-uploader').click();
@@ -1154,6 +1371,20 @@ export default function App() {
                 })}
               </>
             )}
+
+            {/* Selection Section */}
+            <div className="glass-dropdown-section">Selection</div>
+            <div 
+              className="glass-dropdown-item" 
+              onClick={(e) => {
+                e.stopPropagation();
+                setOpenEllipsisFolder(null);
+                setBatchSelectModes(prev => ({ ...prev, [folderKey]: true }));
+              }}
+              style={{ display: 'flex', alignItems: 'center', gap: '6px' }}
+            >
+              <span><i className="fas fa-tasks" style={{ width: '14px', textAlign: 'center', opacity: 0.6 }}></i> Select Multiple Files</span>
+            </div>
           </div>
         )}
       </div>
@@ -1444,16 +1675,7 @@ export default function App() {
                       {rawFiles.length === 0 ? (
                         <span style={{ fontSize: '11px', color: 'var(--text-muted)', opacity: 0.5, padding: '2px 4px' }}>Empty</span>
                       ) : (
-                        sortFiles(rawFiles, sortOrders.rawLogsFolder).map(file => (
-                          <div key={file.name} onClick={() => openFile('rawLogsFolder', file.name)} style={{ fontSize: '12px', cursor: 'pointer', padding: '2px 6px', borderRadius: '3px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }} className="file-item-hover">
-                            <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'flex', alignItems: 'center', gap: '5px', color: 'var(--text-main)' }}>
-                              <i className="far fa-file-alt" style={{ fontSize: '11px', opacity: 0.5 }}></i> {file.name}
-                            </div>
-                            <button onClick={(e) => deleteFileFromFolder('rawLogsFolder', file.name, e)} style={{ background: 'transparent', border: 'none', color: '#ef4444', cursor: 'pointer', fontSize: '11px', padding: '2px' }} className="delete-btn" title="Delete">
-                              <i className="fas fa-trash-alt"></i>
-                            </button>
-                          </div>
-                        ))
+                        sortFiles(rawFiles, sortOrders.rawLogsFolder).map(file => renderFolderFileItem('rawLogsFolder', file))
                       )}
                     </div>
                   )}
@@ -1478,16 +1700,7 @@ export default function App() {
                       {trimmedFiles.length === 0 ? (
                         <span style={{ fontSize: '11px', color: 'var(--text-muted)', opacity: 0.5, padding: '2px 4px' }}>Run Trim Logs to generate</span>
                       ) : (
-                        sortFiles(trimmedFiles, sortOrders.trimmedLogsFolder).map(file => (
-                          <div key={file.name} onClick={() => openFile('trimmedLogsFolder', file.name)} style={{ fontSize: '12px', cursor: 'pointer', padding: '2px 6px', borderRadius: '3px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }} className="file-item-hover">
-                            <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'flex', alignItems: 'center', gap: '5px', color: 'var(--text-main)' }}>
-                              <i className="far fa-file-alt" style={{ fontSize: '11px', opacity: 0.5 }}></i> {file.name}
-                            </div>
-                            <button onClick={(e) => deleteFileFromFolder('trimmedLogsFolder', file.name, e)} style={{ background: 'transparent', border: 'none', color: '#ef4444', cursor: 'pointer', fontSize: '11px', padding: '2px' }} className="delete-btn" title="Delete">
-                              <i className="fas fa-trash-alt"></i>
-                            </button>
-                          </div>
-                        ))
+                        sortFiles(trimmedFiles, sortOrders.trimmedLogsFolder).map(file => renderFolderFileItem('trimmedLogsFolder', file))
                       )}
                     </div>
                   )}
@@ -1512,16 +1725,7 @@ export default function App() {
                       {reflectionFiles.length === 0 ? (
                         <span style={{ fontSize: '11px', color: 'var(--text-muted)', opacity: 0.5, padding: '2px 4px' }}>Empty</span>
                       ) : (
-                        sortFiles(reflectionFiles, sortOrders.reflectionsFolder).map(file => (
-                          <div key={file.name} onClick={() => openFile('reflectionsFolder', file.name)} style={{ fontSize: '12px', cursor: 'pointer', padding: '2px 6px', borderRadius: '3px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }} className="file-item-hover">
-                            <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'flex', alignItems: 'center', gap: '5px', color: 'var(--text-main)' }}>
-                              <i className="far fa-file-alt" style={{ fontSize: '11px', opacity: 0.5 }}></i> {file.name}
-                            </div>
-                            <button onClick={(e) => deleteFileFromFolder('reflectionsFolder', file.name, e)} style={{ background: 'transparent', border: 'none', color: '#ef4444', cursor: 'pointer', fontSize: '11px', padding: '2px' }} className="delete-btn" title="Delete">
-                              <i className="fas fa-trash-alt"></i>
-                            </button>
-                          </div>
-                        ))
+                        sortFiles(reflectionFiles, sortOrders.reflectionsFolder).map(file => renderFolderFileItem('reflectionsFolder', file))
                       )}
                     </div>
                   )}
@@ -1547,16 +1751,7 @@ export default function App() {
                       {todoFiles.length === 0 ? (
                         <span style={{ fontSize: '11px', color: 'var(--text-muted)', opacity: 0.5, padding: '2px 4px' }}>Empty</span>
                       ) : (
-                        sortFiles(todoFiles, sortOrders.todosFolder).map(file => (
-                          <div key={file.name} onClick={() => openFile('todosFolder', file.name)} style={{ fontSize: '12px', cursor: 'pointer', padding: '2px 6px', borderRadius: '3px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }} className="file-item-hover">
-                            <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'flex', alignItems: 'center', gap: '5px', color: 'var(--text-main)' }}>
-                              <i className="far fa-file-alt" style={{ fontSize: '11px', opacity: 0.5 }}></i> {file.name}
-                            </div>
-                            <button onClick={(e) => deleteFileFromFolder('todosFolder', file.name, e)} style={{ background: 'transparent', border: 'none', color: '#ef4444', cursor: 'pointer', fontSize: '11px', padding: '2px' }} className="delete-btn" title="Delete">
-                              <i className="fas fa-trash-alt"></i>
-                            </button>
-                          </div>
-                        ))
+                        sortFiles(todoFiles, sortOrders.todosFolder).map(file => renderFolderFileItem('todosFolder', file))
                       )}
                     </div>
                   )}
