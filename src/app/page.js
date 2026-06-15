@@ -106,6 +106,99 @@ export default function App() {
     onConfirm: null
   });
 
+  // Sort Orders state
+  const [sortOrders, setSortOrders] = useState(() => {
+    if (typeof window !== 'undefined') {
+      const saved = localStorage.getItem('helper_sort_orders');
+      if (saved) {
+        try { return JSON.parse(saved); } catch (e) {}
+      }
+    }
+    return {
+      rawLogsFolder: 'name-desc',
+      trimmedLogsFolder: 'name-desc',
+      reflectionsFolder: 'name-desc',
+      todosFolder: 'name-desc'
+    };
+  });
+
+  // Pinned Actions state
+  const [pinnedActions, setPinnedActions] = useState(() => {
+    if (typeof window !== 'undefined') {
+      const saved = localStorage.getItem('helper_pinned_actions');
+      if (saved) {
+        try { return JSON.parse(saved); } catch (e) {}
+      }
+    }
+    return {
+      rawLogsFolder: ['import', 'newFile', 'deleteAll'],
+      trimmedLogsFolder: ['newFile', 'deleteAll'],
+      reflectionsFolder: ['newFile', 'deleteAll'],
+      todosFolder: ['newFile', 'generate', 'deleteAll']
+    };
+  });
+
+  // Open Ellipsis Folder state
+  const [openEllipsisFolder, setOpenEllipsisFolder] = useState(null);
+
+  // Open Tabs Management Menu state
+  const [isTabMenuOpen, setIsTabMenuOpen] = useState(false);
+
+  // Persistence Effects
+  useEffect(() => {
+    localStorage.setItem('helper_sort_orders', JSON.stringify(sortOrders));
+  }, [sortOrders]);
+
+  useEffect(() => {
+    localStorage.setItem('helper_pinned_actions', JSON.stringify(pinnedActions));
+  }, [pinnedActions]);
+
+  // Click-Outside Listener to close active dropdowns
+  useEffect(() => {
+    const handleClickOutside = (e) => {
+      if (openEllipsisFolder && !e.target.closest('.folder-header-container') && !e.target.closest('.glass-dropdown-menu')) {
+        setOpenEllipsisFolder(null);
+      }
+      if (isTabMenuOpen && !e.target.closest('.tab-bar-container') && !e.target.closest('.glass-dropdown-menu')) {
+        setIsTabMenuOpen(false);
+      }
+    };
+    window.addEventListener('click', handleClickOutside);
+    return () => window.removeEventListener('click', handleClickOutside);
+  }, [openEllipsisFolder, isTabMenuOpen]);
+
+  // Bulk tab close functions
+  const closeAllFileTabs = () => {
+    setOpenTabs(['dashboard', 'multi-log']);
+    setActiveTab('dashboard');
+    setIsTabMenuOpen(false);
+    showNotification('Closed all file tabs');
+  };
+
+  const closeOtherFileTabs = () => {
+    const defaults = ['dashboard', 'multi-log'];
+    const updated = defaults.includes(activeTab) ? defaults : [...defaults, activeTab];
+    setOpenTabs(updated);
+    setIsTabMenuOpen(false);
+    showNotification('Closed other tabs');
+  };
+
+  // File Sorting helper function
+  const sortFiles = (files, order) => {
+    if (!files) return [];
+    const sorted = [...files];
+    if (order === 'name-asc') {
+      sorted.sort((a, b) => a.name.localeCompare(b.name));
+    } else if (order === 'name-desc') {
+      sorted.sort((a, b) => b.name.localeCompare(a.name));
+    } else if (order === 'mtime-asc') {
+      sorted.sort((a, b) => new Date(a.mtime) - new Date(b.mtime));
+    } else if (order === 'mtime-desc') {
+      sorted.sort((a, b) => new Date(b.mtime) - new Date(a.mtime));
+    }
+    return sorted;
+  };
+
   // Dark/Light Theme state
   const [appTheme, setAppTheme] = useState('dark');
 
@@ -882,6 +975,191 @@ export default function App() {
     document.documentElement.setAttribute('data-theme', nextTheme);
   };
 
+  const renderFolderActionButton = (actionId, folderKey, filesList) => {
+    if (actionId === 'newFile') {
+      return (
+        <button 
+          key="newFile"
+          onClick={(e) => { e.stopPropagation(); createNewFileInFolder(folderKey); }} 
+          style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '11px', padding: '2px 4px', borderRadius: '3px' }} 
+          title="New file"
+        >
+          <i className="fas fa-plus"></i>
+        </button>
+      );
+    }
+    if (actionId === 'deleteAll') {
+      return (
+        <button 
+          key="deleteAll"
+          onClick={(e) => deleteAllFilesInFolder(folderKey, filesList, e)} 
+          style={{ background: 'transparent', border: 'none', color: '#ef4444', cursor: 'pointer', fontSize: '11px', padding: '2px 4px', borderRadius: '3px', opacity: 0.7 }} 
+          title="Delete all files"
+        >
+          <i className="fas fa-trash"></i>
+        </button>
+      );
+    }
+    if (actionId === 'import' && folderKey === 'rawLogsFolder') {
+      return (
+        <React.Fragment key="import">
+          <button 
+            onClick={(e) => { e.stopPropagation(); document.getElementById('raw-file-uploader').click(); }} 
+            style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '11px', padding: '2px 4px', borderRadius: '3px' }} 
+            title="Import files"
+          >
+            <i className="fas fa-file-import"></i>
+          </button>
+          <input type="file" id="raw-file-uploader" multiple accept=".md,.txt" style={{ display: 'none' }} onChange={(e) => handleImportFiles(e, 'rawLogsFolder')} />
+        </React.Fragment>
+      );
+    }
+    if (actionId === 'generate' && folderKey === 'todosFolder') {
+      return (
+        <button 
+          key="generate"
+          onClick={(e) => { e.stopPropagation(); generateTodosFromLogs(); }} 
+          style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '11px', padding: '2px 4px', borderRadius: '3px' }} 
+          title="Generate Todos from Logs"
+        >
+          <i className="fas fa-calendar-plus"></i>
+        </button>
+      );
+    }
+    return null;
+  };
+
+  const renderFolderHeaderActions = (folderKey, filesList, allActions) => {
+    const pinned = pinnedActions[folderKey] || [];
+    const isOpen = openEllipsisFolder === folderKey;
+
+    const togglePin = (actionId, e) => {
+      e.stopPropagation();
+      setPinnedActions(prev => {
+        const current = prev[folderKey] || [];
+        const updated = current.includes(actionId)
+          ? current.filter(id => id !== actionId)
+          : [...current, actionId];
+        return { ...prev, [folderKey]: updated };
+      });
+    };
+
+    const setSort = (sortMode, e) => {
+      e.stopPropagation();
+      setSortOrders(prev => ({ ...prev, [folderKey]: sortMode }));
+    };
+
+    const currentSort = sortOrders[folderKey] || 'name-desc';
+
+    return (
+      <div className="folder-header-container" style={{ display: 'flex', alignItems: 'center', gap: '2px' }} onClick={(e) => e.stopPropagation()}>
+        {/* Render Pinned Actions */}
+        <div style={{ display: 'flex', gap: '2px', alignItems: 'center', opacity: 0, transition: 'opacity 0.15s' }} className="folder-actions">
+          {allActions.map(action => {
+            if (pinned.includes(action.id)) {
+              return renderFolderActionButton(action.id, folderKey, filesList);
+            }
+            return null;
+          })}
+          
+          {/* Ellipsis Toggle Button */}
+          <button 
+            className="ellipsis-btn" 
+            onClick={(e) => {
+              e.stopPropagation();
+              setOpenEllipsisFolder(isOpen ? null : folderKey);
+            }}
+            title="More actions & sorting"
+          >
+            <i className="fas fa-ellipsis-v"></i>
+          </button>
+        </div>
+
+        {/* Ellipsis Dropdown Menu */}
+        {isOpen && (
+          <div className="glass-dropdown-menu" style={{ display: 'flex', flexDirection: 'column' }}>
+            {/* Sorting Section */}
+            <div className="glass-dropdown-section">Sort Order</div>
+            <div className="glass-dropdown-item" onClick={(e) => setSort('name-desc', e)} style={{ color: currentSort === 'name-desc' ? 'var(--accent-color)' : 'inherit', fontWeight: currentSort === 'name-desc' ? '500' : 'normal' }}>
+              <span>Name (Z-A / Latest)</span>
+              {currentSort === 'name-desc' && <i className="fas fa-check"></i>}
+            </div>
+            <div className="glass-dropdown-item" onClick={(e) => setSort('name-asc', e)} style={{ color: currentSort === 'name-asc' ? 'var(--accent-color)' : 'inherit', fontWeight: currentSort === 'name-asc' ? '500' : 'normal' }}>
+              <span>Name (A-Z)</span>
+              {currentSort === 'name-asc' && <i className="fas fa-check"></i>}
+            </div>
+            <div className="glass-dropdown-item" onClick={(e) => setSort('mtime-desc', e)} style={{ color: currentSort === 'mtime-desc' ? 'var(--accent-color)' : 'inherit', fontWeight: currentSort === 'mtime-desc' ? '500' : 'normal' }}>
+              <span>Modified (Newest)</span>
+              {currentSort === 'mtime-desc' && <i className="fas fa-check"></i>}
+            </div>
+            <div className="glass-dropdown-item" onClick={(e) => setSort('mtime-asc', e)} style={{ color: currentSort === 'mtime-asc' ? 'var(--accent-color)' : 'inherit', fontWeight: currentSort === 'mtime-asc' ? '500' : 'normal' }}>
+              <span>Modified (Oldest)</span>
+              {currentSort === 'mtime-asc' && <i className="fas fa-check"></i>}
+            </div>
+
+            {/* Customize Visible Buttons Section */}
+            <div className="glass-dropdown-section">Pin Actions</div>
+            {allActions.map(action => {
+              const isPinned = pinned.includes(action.id);
+              return (
+                <div 
+                  key={`pin-${action.id}`}
+                  className="glass-dropdown-item" 
+                  onClick={(e) => togglePin(action.id, e)}
+                  style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}
+                >
+                  <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <i className={`fas ${action.icon}`} style={{ opacity: 0.6, width: '14px', textAlign: 'center' }}></i>
+                    {action.label}
+                  </span>
+                  <input 
+                    type="checkbox" 
+                    checked={isPinned} 
+                    onChange={() => {}} // handled by parent onClick
+                    style={{ pointerEvents: 'none', cursor: 'pointer' }}
+                  />
+                </div>
+              );
+            })}
+
+            {/* Unpinned/Collapsed Action Triggers Section */}
+            {allActions.some(a => !pinned.includes(a.id)) && (
+              <>
+                <div className="glass-dropdown-section">Actions</div>
+                {allActions.map(action => {
+                  if (!pinned.includes(action.id)) {
+                    return (
+                      <div 
+                        key={`action-${action.id}`}
+                        className="glass-dropdown-item" 
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setOpenEllipsisFolder(null); // close menu
+                          // Trigger action
+                          if (action.id === 'newFile') createNewFileInFolder(folderKey);
+                          else if (action.id === 'deleteAll') deleteAllFilesInFolder(folderKey, filesList, e);
+                          else if (action.id === 'import') document.getElementById('raw-file-uploader').click();
+                          else if (action.id === 'generate') generateTodosFromLogs();
+                        }}
+                        style={{ color: action.color || 'inherit' }}
+                      >
+                        <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                          <i className={`fas ${action.icon}`} style={{ width: '14px', textAlign: 'center' }}></i>
+                          {action.label}
+                        </span>
+                      </div>
+                    );
+                  }
+                  return null;
+                })}
+              </>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
   // Custom SVG Bar Chart calculation
   const maxWordCount = reportInsights.length > 0 ? Math.max(...reportInsights.map(d => d.wordCount), 100) : 100;
   
@@ -1145,7 +1423,7 @@ export default function App() {
                 
                 {/* ── Raw Logs ── */}
                 <div>
-                  <div style={{ display: 'flex', alignItems: 'center', marginBottom: '2px' }}>
+                  <div className="folder-header-container" style={{ display: 'flex', alignItems: 'center', marginBottom: '2px', position: 'relative' }}>
                     <div
                       onClick={() => setIsRawCollapsed(!isRawCollapsed)}
                       style={{ display: 'flex', alignItems: 'center', gap: '5px', flexGrow: 1, cursor: 'pointer', padding: '3px 0', userSelect: 'none' }}
@@ -1155,25 +1433,18 @@ export default function App() {
                       <span style={{ fontSize: '11px', fontWeight: '600', color: 'var(--text-white)', opacity: 0.85, letterSpacing: '0.04em', textTransform: 'uppercase' }}>Raw Logs</span>
                       <span style={{ fontSize: '10px', color: 'var(--text-muted)', opacity: 0.7 }}>({rawFiles.length})</span>
                     </div>
-                    <div style={{ display: 'flex', gap: '2px', alignItems: 'center', opacity: 0, transition: 'opacity 0.15s' }} className="folder-actions">
-                      <button onClick={(e) => { e.stopPropagation(); document.getElementById('raw-file-uploader').click(); }} style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '11px', padding: '2px 4px', borderRadius: '3px' }} title="Import files">
-                        <i className="fas fa-file-import"></i>
-                      </button>
-                      <input type="file" id="raw-file-uploader" multiple accept=".md,.txt" style={{ display: 'none' }} onChange={(e) => handleImportFiles(e, 'rawLogsFolder')} />
-                      <button onClick={(e) => { e.stopPropagation(); createNewFileInFolder('rawLogsFolder'); }} style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '11px', padding: '2px 4px', borderRadius: '3px' }} title="New file">
-                        <i className="fas fa-plus"></i>
-                      </button>
-                      <button onClick={(e) => deleteAllFilesInFolder('rawLogsFolder', rawFiles, e)} style={{ background: 'transparent', border: 'none', color: '#ef4444', cursor: 'pointer', fontSize: '11px', padding: '2px 4px', borderRadius: '3px', opacity: 0.7 }} title="Delete all files">
-                        <i className="fas fa-trash"></i>
-                      </button>
-                    </div>
+                    {renderFolderHeaderActions('rawLogsFolder', rawFiles, [
+                      { id: 'import', label: 'Import Files', icon: 'fa-file-import' },
+                      { id: 'newFile', label: 'New File', icon: 'fa-plus' },
+                      { id: 'deleteAll', label: 'Delete All', icon: 'fa-trash', color: '#ef4444' }
+                    ])}
                   </div>
                   {!isRawCollapsed && (
                     <div style={{ display: 'flex', flexDirection: 'column', paddingLeft: '16px' }}>
                       {rawFiles.length === 0 ? (
                         <span style={{ fontSize: '11px', color: 'var(--text-muted)', opacity: 0.5, padding: '2px 4px' }}>Empty</span>
                       ) : (
-                        rawFiles.map(file => (
+                        sortFiles(rawFiles, sortOrders.rawLogsFolder).map(file => (
                           <div key={file.name} onClick={() => openFile('rawLogsFolder', file.name)} style={{ fontSize: '12px', cursor: 'pointer', padding: '2px 6px', borderRadius: '3px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }} className="file-item-hover">
                             <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'flex', alignItems: 'center', gap: '5px', color: 'var(--text-main)' }}>
                               <i className="far fa-file-alt" style={{ fontSize: '11px', opacity: 0.5 }}></i> {file.name}
@@ -1190,28 +1461,24 @@ export default function App() {
 
                 {/* ── Trimmed Logs ── */}
                 <div>
-                  <div style={{ display: 'flex', alignItems: 'center', marginBottom: '2px' }}>
+                  <div className="folder-header-container" style={{ display: 'flex', alignItems: 'center', marginBottom: '2px', position: 'relative' }}>
                     <div onClick={() => setIsTrimmedCollapsed(!isTrimmedCollapsed)} style={{ display: 'flex', alignItems: 'center', gap: '5px', flexGrow: 1, cursor: 'pointer', padding: '3px 0', userSelect: 'none' }}>
                       <i className={`fas ${isTrimmedCollapsed ? 'fa-chevron-right' : 'fa-chevron-down'}`} style={{ fontSize: '9px', width: '10px', color: 'var(--text-muted)' }}></i>
                       <i className={`fas ${isTrimmedCollapsed ? 'fa-folder' : 'fa-folder-open'}`} style={{ fontSize: '12px', color: 'var(--text-main)', opacity: 0.85 }}></i>
                       <span style={{ fontSize: '11px', fontWeight: '600', color: 'var(--text-white)', opacity: 0.85, letterSpacing: '0.04em', textTransform: 'uppercase' }}>Trimmed Logs</span>
                       <span style={{ fontSize: '10px', color: 'var(--text-muted)', opacity: 0.7 }}>({trimmedFiles.length})</span>
                     </div>
-                    <div style={{ display: 'flex', gap: '2px', alignItems: 'center', opacity: 0, transition: 'opacity 0.15s' }} className="folder-actions">
-                      <button onClick={(e) => { e.stopPropagation(); createNewFileInFolder('trimmedLogsFolder'); }} style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '11px', padding: '2px 4px', borderRadius: '3px' }} title="New file">
-                        <i className="fas fa-plus"></i>
-                      </button>
-                      <button onClick={(e) => deleteAllFilesInFolder('trimmedLogsFolder', trimmedFiles, e)} style={{ background: 'transparent', border: 'none', color: '#ef4444', cursor: 'pointer', fontSize: '11px', padding: '2px 4px', borderRadius: '3px', opacity: 0.7 }} title="Delete all files">
-                        <i className="fas fa-trash"></i>
-                      </button>
-                    </div>
+                    {renderFolderHeaderActions('trimmedLogsFolder', trimmedFiles, [
+                      { id: 'newFile', label: 'New File', icon: 'fa-plus' },
+                      { id: 'deleteAll', label: 'Delete All', icon: 'fa-trash', color: '#ef4444' }
+                    ])}
                   </div>
                   {!isTrimmedCollapsed && (
                     <div style={{ display: 'flex', flexDirection: 'column', paddingLeft: '16px' }}>
                       {trimmedFiles.length === 0 ? (
                         <span style={{ fontSize: '11px', color: 'var(--text-muted)', opacity: 0.5, padding: '2px 4px' }}>Run Trim Logs to generate</span>
                       ) : (
-                        trimmedFiles.map(file => (
+                        sortFiles(trimmedFiles, sortOrders.trimmedLogsFolder).map(file => (
                           <div key={file.name} onClick={() => openFile('trimmedLogsFolder', file.name)} style={{ fontSize: '12px', cursor: 'pointer', padding: '2px 6px', borderRadius: '3px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }} className="file-item-hover">
                             <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'flex', alignItems: 'center', gap: '5px', color: 'var(--text-main)' }}>
                               <i className="far fa-file-alt" style={{ fontSize: '11px', opacity: 0.5 }}></i> {file.name}
@@ -1228,28 +1495,24 @@ export default function App() {
 
                 {/* ── Reflections ── */}
                 <div>
-                  <div style={{ display: 'flex', alignItems: 'center', marginBottom: '2px' }}>
+                  <div className="folder-header-container" style={{ display: 'flex', alignItems: 'center', marginBottom: '2px', position: 'relative' }}>
                     <div onClick={() => setIsReflectionsCollapsed(!isReflectionsCollapsed)} style={{ display: 'flex', alignItems: 'center', gap: '5px', flexGrow: 1, cursor: 'pointer', padding: '3px 0', userSelect: 'none' }}>
                       <i className={`fas ${isReflectionsCollapsed ? 'fa-chevron-right' : 'fa-chevron-down'}`} style={{ fontSize: '9px', width: '10px', color: 'var(--text-muted)' }}></i>
                       <i className={`fas ${isReflectionsCollapsed ? 'fa-folder' : 'fa-folder-open'}`} style={{ fontSize: '12px', color: 'var(--text-main)', opacity: 0.85 }}></i>
                       <span style={{ fontSize: '11px', fontWeight: '600', color: 'var(--text-white)', opacity: 0.85, letterSpacing: '0.04em', textTransform: 'uppercase' }}>Reflections</span>
                       <span style={{ fontSize: '10px', color: 'var(--text-muted)', opacity: 0.7 }}>({reflectionFiles.length})</span>
                     </div>
-                    <div style={{ display: 'flex', gap: '2px', alignItems: 'center', opacity: 0, transition: 'opacity 0.15s' }} className="folder-actions">
-                      <button onClick={(e) => { e.stopPropagation(); createNewFileInFolder('reflectionsFolder'); }} style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '11px', padding: '2px 4px', borderRadius: '3px' }} title="New file">
-                        <i className="fas fa-plus"></i>
-                      </button>
-                      <button onClick={(e) => deleteAllFilesInFolder('reflectionsFolder', reflectionFiles, e)} style={{ background: 'transparent', border: 'none', color: '#ef4444', cursor: 'pointer', fontSize: '11px', padding: '2px 4px', borderRadius: '3px', opacity: 0.7 }} title="Delete all files">
-                        <i className="fas fa-trash"></i>
-                      </button>
-                    </div>
+                    {renderFolderHeaderActions('reflectionsFolder', reflectionFiles, [
+                      { id: 'newFile', label: 'New File', icon: 'fa-plus' },
+                      { id: 'deleteAll', label: 'Delete All', icon: 'fa-trash', color: '#ef4444' }
+                    ])}
                   </div>
                   {!isReflectionsCollapsed && (
                     <div style={{ display: 'flex', flexDirection: 'column', paddingLeft: '16px' }}>
                       {reflectionFiles.length === 0 ? (
                         <span style={{ fontSize: '11px', color: 'var(--text-muted)', opacity: 0.5, padding: '2px 4px' }}>Empty</span>
                       ) : (
-                        reflectionFiles.map(file => (
+                        sortFiles(reflectionFiles, sortOrders.reflectionsFolder).map(file => (
                           <div key={file.name} onClick={() => openFile('reflectionsFolder', file.name)} style={{ fontSize: '12px', cursor: 'pointer', padding: '2px 6px', borderRadius: '3px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }} className="file-item-hover">
                             <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'flex', alignItems: 'center', gap: '5px', color: 'var(--text-main)' }}>
                               <i className="far fa-file-alt" style={{ fontSize: '11px', opacity: 0.5 }}></i> {file.name}
@@ -1266,31 +1529,25 @@ export default function App() {
 
                 {/* ── Daily To-dos ── */}
                 <div>
-                  <div style={{ display: 'flex', alignItems: 'center', marginBottom: '2px' }}>
+                  <div className="folder-header-container" style={{ display: 'flex', alignItems: 'center', marginBottom: '2px', position: 'relative' }}>
                     <div onClick={() => setIsTodosCollapsed(!isTodosCollapsed)} style={{ display: 'flex', alignItems: 'center', gap: '5px', flexGrow: 1, cursor: 'pointer', padding: '3px 0', userSelect: 'none' }}>
                       <i className={`fas ${isTodosCollapsed ? 'fa-chevron-right' : 'fa-chevron-down'}`} style={{ fontSize: '9px', width: '10px', color: 'var(--text-muted)' }}></i>
                       <i className={`fas ${isTodosCollapsed ? 'fa-folder' : 'fa-folder-open'}`} style={{ fontSize: '12px', color: 'var(--text-main)', opacity: 0.85 }}></i>
                       <span style={{ fontSize: '11px', fontWeight: '600', color: 'var(--text-white)', opacity: 0.85, letterSpacing: '0.04em', textTransform: 'uppercase' }}>Daily To-dos</span>
                       <span style={{ fontSize: '10px', color: 'var(--text-muted)', opacity: 0.7 }}>({todoFiles.length})</span>
                     </div>
-                    <div style={{ display: 'flex', gap: '2px', alignItems: 'center', opacity: 0, transition: 'opacity 0.15s' }} className="folder-actions">
-                      <button onClick={(e) => { e.stopPropagation(); createNewFileInFolder('todosFolder'); }} style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '11px', padding: '2px 4px', borderRadius: '3px' }} title="New file">
-                        <i className="fas fa-plus"></i>
-                      </button>
-                      <button onClick={(e) => { e.stopPropagation(); generateTodosFromLogs(); }} style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '11px', padding: '2px 4px', borderRadius: '3px' }} title="Generate Todos from Logs">
-                        <i className="fas fa-calendar-plus"></i>
-                      </button>
-                      <button onClick={(e) => deleteAllFilesInFolder('todosFolder', todoFiles, e)} style={{ background: 'transparent', border: 'none', color: '#ef4444', cursor: 'pointer', fontSize: '11px', padding: '2px 4px', borderRadius: '3px', opacity: 0.7 }} title="Delete all files">
-                        <i className="fas fa-trash"></i>
-                      </button>
-                    </div>
+                    {renderFolderHeaderActions('todosFolder', todoFiles, [
+                      { id: 'newFile', label: 'New File', icon: 'fa-plus' },
+                      { id: 'generate', label: 'Generate Todos', icon: 'fa-calendar-plus' },
+                      { id: 'deleteAll', label: 'Delete All', icon: 'fa-trash', color: '#ef4444' }
+                    ])}
                   </div>
                   {!isTodosCollapsed && (
                     <div style={{ display: 'flex', flexDirection: 'column', paddingLeft: '16px' }}>
                       {todoFiles.length === 0 ? (
                         <span style={{ fontSize: '11px', color: 'var(--text-muted)', opacity: 0.5, padding: '2px 4px' }}>Empty</span>
                       ) : (
-                        todoFiles.map(file => (
+                        sortFiles(todoFiles, sortOrders.todosFolder).map(file => (
                           <div key={file.name} onClick={() => openFile('todosFolder', file.name)} style={{ fontSize: '12px', cursor: 'pointer', padding: '2px 6px', borderRadius: '3px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }} className="file-item-hover">
                             <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'flex', alignItems: 'center', gap: '5px', color: 'var(--text-main)' }}>
                               <i className="far fa-file-alt" style={{ fontSize: '11px', opacity: 0.5 }}></i> {file.name}
@@ -1694,46 +1951,121 @@ export default function App() {
         {/* Center Main Editor Viewport */}
         <div className="editor-container" style={{ display: (isSidebarFullscreen && !isSidebarCollapsed) ? 'none' : 'flex' }}>
           
-          {/* Editor Tabs bar */}
-          <div className="tab-bar">
-            {openTabs.map(tabId => {
-              let tabName = '';
-              let icon = '';
+          {/* Editor Tabs bar container */}
+          <div className="tab-bar-container" style={{ display: 'flex', width: '100%', height: '38px', borderBottom: '1px solid var(--border-color)', backgroundColor: 'var(--bg-sidebar)', position: 'relative', alignItems: 'center' }}>
+            <div className="tab-bar" style={{ flex: 1, height: '100%', borderBottom: 'none' }}>
+              {openTabs.map(tabId => {
+                let tabName = '';
+                let icon = '';
 
-              if (tabId === 'dashboard') {
-                tabName = 'Dashboard';
-                icon = 'fa-chart-bar';
-              } else if (tabId === 'multi-log') {
-                tabName = 'Multi-Log Viewer';
-                icon = 'fa-columns';
-              } else {
-                const parts = tabId.split(':');
-                tabName = parts[1];
-                icon = 'fa-file-alt';
-              }
+                if (tabId === 'dashboard') {
+                  tabName = 'Dashboard';
+                  icon = 'fa-chart-bar';
+                } else if (tabId === 'multi-log') {
+                  tabName = 'Multi-Log Viewer';
+                  icon = 'fa-columns';
+                } else {
+                  const parts = tabId.split(':');
+                  tabName = parts[1];
+                  icon = 'fa-file-alt';
+                }
 
-              return (
-                <div 
-                  key={tabId} 
-                  className={`tab ${activeTab === tabId ? 'active' : ''}`}
-                  onClick={() => {
-                    setActiveTab(tabId);
-                    if (tabId.includes(':')) {
-                      const parts = tabId.split(':');
-                      openFile(parts[0], parts[1]);
-                    }
-                  }}
-                >
-                  <i className={`fas ${icon}`} style={{ fontSize: '11px' }}></i>
-                  <span>{tabName}</span>
-                  {tabId !== 'dashboard' && tabId !== 'multi-log' && (
-                    <span className="tab-close" onClick={(e) => closeTab(tabId, e)}>
-                      <i className="fas fa-times"></i>
-                    </span>
-                  )}
+                return (
+                  <div 
+                    key={tabId} 
+                    className={`tab ${activeTab === tabId ? 'active' : ''}`}
+                    onClick={() => {
+                      setActiveTab(tabId);
+                      if (tabId.includes(':')) {
+                        const parts = tabId.split(':');
+                        openFile(parts[0], parts[1]);
+                      }
+                    }}
+                  >
+                    <i className={`fas ${icon}`} style={{ fontSize: '11px' }}></i>
+                    <span>{tabName}</span>
+                    {tabId !== 'dashboard' && tabId !== 'multi-log' && (
+                      <span className="tab-close" onClick={(e) => closeTab(tabId, e)}>
+                        <i className="fas fa-times"></i>
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Tabs management dropdown */}
+            <div style={{ display: 'flex', alignItems: 'center', height: '100%', padding: '0 8px', borderLeft: '1px solid var(--border-color)', backgroundColor: 'var(--bg-sidebar)', position: 'relative' }}>
+              <button 
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setIsTabMenuOpen(!isTabMenuOpen);
+                }}
+                className="ellipsis-btn" 
+                style={{ fontSize: '12px', width: '24px', height: '24px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+                title="Tab actions & dropdown"
+              >
+                <i className="fas fa-chevron-down"></i>
+              </button>
+
+              {isTabMenuOpen && (
+                <div className="glass-dropdown-menu" style={{ right: '8px', top: '34px', width: '220px' }} onClick={(e) => e.stopPropagation()}>
+                  <div className="glass-dropdown-section">Bulk Actions</div>
+                  <div className="glass-dropdown-item" onClick={closeAllFileTabs} style={{ color: '#ef4444' }}>
+                    <span><i className="fas fa-minus-circle" style={{ marginRight: '6px' }}></i> Close All Tabs</span>
+                  </div>
+                  <div className="glass-dropdown-item" onClick={closeOtherFileTabs}>
+                    <span><i className="fas fa-circle" style={{ marginRight: '6px' }}></i> Close Other Tabs</span>
+                  </div>
+
+                  <div className="glass-dropdown-section">Open Tabs ({openTabs.length})</div>
+                  <div style={{ maxHeight: '250px', overflowY: 'auto' }}>
+                    {openTabs.map(tabId => {
+                      let name = '';
+                      let isSpecial = false;
+                      if (tabId === 'dashboard') { name = 'Dashboard'; isSpecial = true; }
+                      else if (tabId === 'multi-log') { name = 'Multi-Log Viewer'; isSpecial = true; }
+                      else { name = tabId.split(':')[1]; }
+
+                      return (
+                        <div 
+                          key={tabId} 
+                          className={`glass-dropdown-item ${activeTab === tabId ? 'active' : ''}`}
+                          onClick={() => {
+                            setActiveTab(tabId);
+                            if (!isSpecial) {
+                              const parts = tabId.split(':');
+                              openFile(parts[0], parts[1]);
+                            }
+                            setIsTabMenuOpen(false);
+                          }}
+                          style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}
+                        >
+                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{name}</span>
+                          {!isSpecial && (
+                            <span 
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                const updated = openTabs.filter(t => t !== tabId);
+                                setOpenTabs(updated);
+                                if (activeTab === tabId && updated.length > 0) {
+                                  setActiveTab(updated[updated.length - 1]);
+                                }
+                              }}
+                              style={{ color: 'var(--text-muted)', cursor: 'pointer', padding: '2px 4px' }}
+                              onMouseEnter={(e) => e.target.style.color = '#ef4444'}
+                              onMouseLeave={(e) => e.target.style.color = 'var(--text-muted)'}
+                            >
+                              <i className="fas fa-times" style={{ fontSize: '10px' }}></i>
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
-              );
-            })}
+              )}
+            </div>
           </div>
 
           {/* Active Tab viewport */}
