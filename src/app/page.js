@@ -88,6 +88,24 @@ export default function App() {
   // App notification state
   const [notification, setNotification] = useState(null);
 
+  // Custom Confirmation Dialog state
+  const [confirmDialog, setConfirmDialog] = useState({
+    isOpen: false,
+    title: '',
+    message: '',
+    onConfirm: null
+  });
+
+  // Custom Prompt Dialog state
+  const [promptDialog, setPromptDialog] = useState({
+    isOpen: false,
+    title: '',
+    message: '',
+    defaultValue: '',
+    value: '',
+    onConfirm: null
+  });
+
   // Dark/Light Theme state
   const [appTheme, setAppTheme] = useState('dark');
 
@@ -643,19 +661,29 @@ export default function App() {
   };
 
   const startNewChat = () => {
-    if (confirm("Start a new chat session? This will clear current messages.")) {
-      setChatMessages([
-        { role: 'assistant', text: 'Hello! I am your Weekly Review AI assistant. How can I help you analyze your journals, edit reflections, or update tasks today?' }
-      ]);
-      setChatInput('');
-    }
+    setConfirmDialog({
+      isOpen: true,
+      title: "Start New Chat",
+      message: "Start a new chat session? This will clear current messages.",
+      onConfirm: () => {
+        setChatMessages([
+          { role: 'assistant', text: 'Hello! I am your Weekly Review AI assistant. How can I help you analyze your journals, edit reflections, or update tasks today?' }
+        ]);
+        setChatInput('');
+      }
+    });
   };
 
   const deleteChat = () => {
-    if (confirm("Delete this chat? All messages will be permanently cleared.")) {
-      setChatMessages([]);
-      setChatInput('');
-    }
+    setConfirmDialog({
+      isOpen: true,
+      title: "Delete Chat",
+      message: "Delete this chat? All messages will be permanently cleared.",
+      onConfirm: () => {
+        setChatMessages([]);
+        setChatInput('');
+      }
+    });
   };
 
   const executeChatWriteCallback = async (folderKey, fileName, content) => {
@@ -737,96 +765,115 @@ export default function App() {
       defaultName = `reflection_${new Date().toISOString().split('T')[0].replace(/-/g, '_')}.md`;
     }
     
-    const fileName = prompt(`Enter filename for the new file:`, defaultName);
-    if (!fileName) return;
+    setPromptDialog({
+      isOpen: true,
+      title: "New File",
+      message: "Enter filename for the new file:",
+      defaultValue: defaultName,
+      value: defaultName,
+      onConfirm: async (fileName) => {
+        if (!fileName) return;
 
-    const cleanFileName = fileName.endsWith('.md') ? fileName : `${fileName}.md`;
-    let initialContent = '# New File\n';
-    if (folderKey === 'todosFolder') {
-      const dateStr = cleanFileName.replace('todo_', '').replace('.md', '').replace(/_/g, '-');
-      initialContent = `# To-dos - ${dateStr}\n- [ ] `;
-    } else if (folderKey === 'rawLogsFolder') {
-      initialContent = `# Journal\n\n### 4. Daily log:\n`;
-    }
+        const cleanFileName = fileName.endsWith('.md') ? fileName : `${fileName}.md`;
+        let initialContent = '# New File\n';
+        if (folderKey === 'todosFolder') {
+          const dateStr = cleanFileName.replace('todo_', '').replace('.md', '').replace(/_/g, '-');
+          initialContent = `# To-dos - ${dateStr}\n- [ ] `;
+        } else if (folderKey === 'rawLogsFolder') {
+          initialContent = `# Journal\n\n### 4. Daily log:\n`;
+        }
 
-    try {
-      const res = await fetch('/api/files', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          folder: folderKey,
-          file: cleanFileName,
-          content: initialContent
-        })
-      });
-      const data = await res.json();
-      if (data.success) {
-        showNotification(`Created file "${cleanFileName}"!`, 'success');
-        loadAllDirectories();
-        loadTodos();
-        loadReportInsights();
-        openFile(folderKey, cleanFileName);
+        try {
+          const res = await fetch('/api/files', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              folder: folderKey,
+              file: cleanFileName,
+              content: initialContent
+            })
+          });
+          const data = await res.json();
+          if (data.success) {
+            showNotification(`Created file "${cleanFileName}"!`, 'success');
+            loadAllDirectories();
+            loadTodos();
+            loadReportInsights();
+            openFile(folderKey, cleanFileName);
+          }
+        } catch (err) {
+          showNotification('Failed to create file: ' + err.message, 'error');
+        }
       }
-    } catch (err) {
-      showNotification('Failed to create file: ' + err.message, 'error');
-    }
+    });
   };
 
   const deleteFileFromFolder = async (folderKey, fileName, e) => {
     e.stopPropagation();
-    if (!confirm(`Are you sure you want to delete "${fileName}"?`)) return;
+    setConfirmDialog({
+      isOpen: true,
+      title: "Confirm Deletion",
+      message: `Are you sure you want to delete "${fileName}"?`,
+      onConfirm: async () => {
+        try {
+          const res = await fetch(`/api/files?folder=${folderKey}&file=${fileName}`, {
+            method: 'DELETE'
+          });
+          const data = await res.json();
+          if (data.success) {
+            showNotification(`Deleted file "${fileName}"!`, 'success');
+            
+            const tabId = `${folderKey}:${fileName}`;
+            const updatedTabs = openTabs.filter(t => t !== tabId);
+            setOpenTabs(updatedTabs);
+            if (activeTab === tabId) {
+              if (updatedTabs.length > 0) {
+                setActiveTab(updatedTabs[updatedTabs.length - 1]);
+              } else {
+                setActiveTab('dashboard');
+              }
+            }
+            
+            if (viewedFileName === fileName && viewedFileFolder === folderKey) {
+              setViewedFileContent('');
+              setViewedFileName('');
+              setViewedFileFolder('');
+              setIsEditingFile(false);
+            }
 
-    try {
-      const res = await fetch(`/api/files?folder=${folderKey}&file=${fileName}`, {
-        method: 'DELETE'
-      });
-      const data = await res.json();
-      if (data.success) {
-        showNotification(`Deleted file "${fileName}"!`, 'success');
-        
-        const tabId = `${folderKey}:${fileName}`;
-        const updatedTabs = openTabs.filter(t => t !== tabId);
-        setOpenTabs(updatedTabs);
-        if (activeTab === tabId) {
-          if (updatedTabs.length > 0) {
-            setActiveTab(updatedTabs[updatedTabs.length - 1]);
-          } else {
-            setActiveTab('dashboard');
+            loadAllDirectories();
+            loadTodos();
+            loadReportInsights();
           }
+        } catch (err) {
+          showNotification('Failed to delete file: ' + err.message, 'error');
         }
-        
-        if (viewedFileName === fileName && viewedFileFolder === folderKey) {
-          setViewedFileContent('');
-          setViewedFileName('');
-          setViewedFileFolder('');
-          setIsEditingFile(false);
-        }
-
-        loadAllDirectories();
-        loadTodos();
-        loadReportInsights();
       }
-    } catch (err) {
-      showNotification('Failed to delete file: ' + err.message, 'error');
-    }
+    });
   };
 
   const deleteAllFilesInFolder = async (folderKey, fileList, e) => {
     e.stopPropagation();
     if (fileList.length === 0) { showNotification('Folder is already empty.', 'info'); return; }
-    if (!confirm(`Delete ALL ${fileList.length} file(s) in this folder? This cannot be undone.`)) return;
-    let deleted = 0;
-    for (const file of fileList) {
-      try {
-        const res = await fetch(`/api/files?folder=${folderKey}&file=${file.name}`, { method: 'DELETE' });
-        const data = await res.json();
-        if (data.success) deleted++;
-      } catch {}
-    }
-    showNotification(`Deleted ${deleted} of ${fileList.length} file(s).`, 'success');
-    loadAllDirectories();
-    loadTodos();
-    loadReportInsights();
+    setConfirmDialog({
+      isOpen: true,
+      title: "Confirm Folder Deletion",
+      message: `Delete ALL ${fileList.length} file(s) in this folder? This cannot be undone.`,
+      onConfirm: async () => {
+        let deleted = 0;
+        for (const file of fileList) {
+          try {
+            const res = await fetch(`/api/files?folder=${folderKey}&file=${file.name}`, { method: 'DELETE' });
+            const data = await res.json();
+            if (data.success) deleted++;
+          } catch {}
+        }
+        showNotification(`Deleted ${deleted} of ${fileList.length} file(s).`, 'success');
+        loadAllDirectories();
+        loadTodos();
+        loadReportInsights();
+      }
+    });
   };
 
   const toggleAppTheme = () => {
@@ -862,6 +909,142 @@ export default function App() {
         }}>
           <i className={`fas ${notification.type === 'error' ? 'fa-exclamation-circle' : notification.type === 'success' ? 'fa-check-circle' : 'fa-info-circle'}`}></i>
           {notification.message}
+        </div>
+      )}
+
+      {/* Custom Confirmation Dialog */}
+      {confirmDialog.isOpen && (
+        <div className="lightbox-overlay" style={{ zIndex: 1100, display: 'flex', justifyContent: 'center', alignItems: 'center' }}>
+          <div className="lightbox-content" style={{ 
+            maxWidth: '420px', 
+            padding: '24px', 
+            textAlign: 'center', 
+            display: 'flex', 
+            flexDirection: 'column', 
+            gap: '16px',
+            backgroundColor: 'var(--bg-sidebar)',
+            border: '1px solid var(--border-color)',
+            boxShadow: '0 10px 30px rgba(0,0,0,0.5)',
+            borderRadius: '8px'
+          }}>
+            <h3 style={{ color: 'var(--text-white)', fontSize: '16px', fontWeight: '600', margin: 0 }}>
+              {confirmDialog.title}
+            </h3>
+            <p style={{ color: 'var(--text-muted)', fontSize: '13px', lineHeight: '1.5', margin: 0 }}>
+              {confirmDialog.message}
+            </p>
+            <div style={{ display: 'flex', justifyContent: 'center', gap: '10px', marginTop: '4px' }}>
+              <button 
+                onClick={() => setConfirmDialog({ ...confirmDialog, isOpen: false })} 
+                className="settings-btn" 
+                style={{ 
+                  backgroundColor: 'transparent', 
+                  border: '1px solid var(--border-color)', 
+                  color: 'var(--text-main)', 
+                  padding: '6px 14px',
+                  fontSize: '12.5px',
+                  cursor: 'pointer'
+                }}
+              >
+                Cancel
+              </button>
+              <button 
+                onClick={() => {
+                  if (confirmDialog.onConfirm) confirmDialog.onConfirm();
+                  setConfirmDialog({ ...confirmDialog, isOpen: false });
+                }} 
+                className="settings-btn" 
+                style={{ 
+                  backgroundColor: '#ef4444', 
+                  color: '#ffffff',
+                  padding: '6px 14px',
+                  fontSize: '12.5px',
+                  cursor: 'pointer'
+                }}
+              >
+                Confirm
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Custom Prompt Dialog */}
+      {promptDialog.isOpen && (
+        <div className="lightbox-overlay" style={{ zIndex: 1100, display: 'flex', justifyContent: 'center', alignItems: 'center' }}>
+          <form 
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (promptDialog.onConfirm) promptDialog.onConfirm(promptDialog.value);
+              setPromptDialog({ ...promptDialog, isOpen: false });
+            }}
+            className="lightbox-content" 
+            style={{ 
+              maxWidth: '420px', 
+              padding: '24px', 
+              display: 'flex', 
+              flexDirection: 'column', 
+              gap: '16px',
+              backgroundColor: 'var(--bg-sidebar)',
+              border: '1px solid var(--border-color)',
+              boxShadow: '0 10px 30px rgba(0,0,0,0.5)',
+              borderRadius: '8px'
+            }}
+          >
+            <h3 style={{ color: 'var(--text-white)', fontSize: '16px', fontWeight: '600', margin: 0, textAlign: 'center' }}>
+              {promptDialog.title}
+            </h3>
+            <p style={{ color: 'var(--text-muted)', fontSize: '13px', lineHeight: '1.5', margin: 0, textAlign: 'center' }}>
+              {promptDialog.message}
+            </p>
+            <input 
+              type="text" 
+              value={promptDialog.value}
+              onChange={(e) => setPromptDialog({ ...promptDialog, value: e.target.value })}
+              className="settings-input"
+              autoFocus
+              style={{
+                width: '100%',
+                backgroundColor: 'var(--bg-input)',
+                border: '1px solid var(--border-color)',
+                color: 'var(--text-white)',
+                padding: '8px 12px',
+                borderRadius: '4px',
+                fontSize: '13px',
+                outline: 'none'
+              }}
+            />
+            <div style={{ display: 'flex', justifyContent: 'center', gap: '10px', marginTop: '4px' }}>
+              <button 
+                type="button"
+                onClick={() => setPromptDialog({ ...promptDialog, isOpen: false })} 
+                className="settings-btn" 
+                style={{ 
+                  backgroundColor: 'transparent', 
+                  border: '1px solid var(--border-color)', 
+                  color: 'var(--text-main)', 
+                  padding: '6px 14px',
+                  fontSize: '12.5px',
+                  cursor: 'pointer'
+                }}
+              >
+                Cancel
+              </button>
+              <button 
+                type="submit"
+                className="settings-btn" 
+                style={{ 
+                  backgroundColor: 'var(--accent-color)', 
+                  color: '#ffffff',
+                  padding: '6px 14px',
+                  fontSize: '12.5px',
+                  cursor: 'pointer'
+                }}
+              >
+                Confirm
+              </button>
+            </div>
+          </form>
         </div>
       )}
 
