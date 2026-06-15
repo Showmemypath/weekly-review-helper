@@ -1221,6 +1221,11 @@ export default function App() {
     const isBatchMode = batchSelectModes[folderKey];
     const isSelected = (selectedFiles[folderKey] || []).includes(file.name);
 
+    const isTodo = folderKey === 'todosFolder';
+    const todoData = isTodo ? todosData.find(t => t.fileName === file.name) : null;
+    const isTodoEmpty = isTodo && todoData && todoData.stats && todoData.stats.total === 0;
+    const textColor = isTodoEmpty ? '#f59e0b' : 'var(--text-main)';
+
     if (isBatchMode) {
       return (
         <div 
@@ -1235,8 +1240,8 @@ export default function App() {
             onChange={() => {}} 
             style={{ cursor: 'pointer', pointerEvents: 'none', width: '12px', height: '12px' }}
           />
-          <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'flex', alignItems: 'center', gap: '5px', color: 'var(--text-main)' }}>
-            <i className="far fa-file-alt" style={{ fontSize: '11px', opacity: 0.5 }}></i> {file.name}
+          <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'flex', alignItems: 'center', gap: '5px', color: textColor }}>
+            <i className="far fa-file-alt" style={{ fontSize: '11px', opacity: 0.5, color: isTodoEmpty ? '#f59e0b' : 'inherit' }}></i> {file.name}
           </div>
         </div>
       );
@@ -1249,8 +1254,8 @@ export default function App() {
         style={{ fontSize: '12px', cursor: 'pointer', padding: '2px 6px', borderRadius: '3px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }} 
         className="file-item-hover"
       >
-        <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'flex', alignItems: 'center', gap: '5px', color: 'var(--text-main)' }}>
-          <i className="far fa-file-alt" style={{ fontSize: '11px', opacity: 0.5 }}></i> {file.name}
+        <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'flex', alignItems: 'center', gap: '5px', color: textColor }}>
+          <i className="far fa-file-alt" style={{ fontSize: '11px', opacity: 0.5, color: isTodoEmpty ? '#f59e0b' : 'inherit' }}></i> {file.name}
         </div>
         <button 
           onClick={(e) => deleteFileFromFolder(folderKey, file.name, e)} 
@@ -2635,31 +2640,49 @@ export default function App() {
                               </div>
 
                               {/* Checklist entries */}
-                              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', maxHeight: '180px', overflowY: 'auto', paddingRight: '4px' }}>
-                                {selectedDay.tasks.map((task) => (
-                                  <div 
-                                    key={task.index} 
-                                    onClick={() => toggleTodoTask(selectedDay.fileName, task.index, task.completed)}
-                                    style={{
-                                      display: 'flex',
-                                      alignItems: 'center',
-                                      gap: '8px',
-                                      padding: '6px 8px',
-                                      borderRadius: '4px',
-                                      backgroundColor: 'var(--bg-input)',
-                                      cursor: 'pointer',
-                                      fontSize: '12px',
-                                      textDecoration: task.completed ? 'line-through' : 'none',
-                                      color: task.completed ? 'var(--text-muted)' : 'var(--text-white)',
-                                      borderLeft: `2.5px solid ${task.completed ? '#10b981' : '#f59e0b'}`
-                                    }}
-                                    className="file-item-hover"
-                                  >
-                                    <i className={`far ${task.completed ? 'fa-check-circle' : 'fa-circle'}`} style={{ color: task.completed ? '#10b981' : 'var(--text-muted)', fontSize: '13px' }}></i>
-                                    <span>{task.text}</span>
-                                  </div>
-                                ))}
-                              </div>
+                              {selectedDay.stats.total === 0 ? (
+                                <div style={{ 
+                                  padding: '12px 14px', 
+                                  borderRadius: '6px', 
+                                  backgroundColor: 'rgba(245, 158, 11, 0.08)', 
+                                  border: '1px dashed rgba(245, 158, 11, 0.4)', 
+                                  color: '#f59e0b', 
+                                  fontSize: '12px',
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  gap: '8px',
+                                  lineHeight: '1.4'
+                                }}>
+                                  <i className="fas fa-exclamation-triangle" style={{ fontSize: '14px', color: '#f59e0b' }}></i>
+                                  <span>This to-do list is empty. Add custom tasks below to get started!</span>
+                                </div>
+                              ) : (
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', maxHeight: '180px', overflowY: 'auto', paddingRight: '4px' }}>
+                                  {selectedDay.tasks.map((task) => (
+                                    <div 
+                                      key={task.index} 
+                                      onClick={() => toggleTodoTask(selectedDay.fileName, task.index, task.completed)}
+                                      style={{
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        gap: '8px',
+                                        padding: '6px 8px',
+                                        borderRadius: '4px',
+                                        backgroundColor: 'var(--bg-input)',
+                                        cursor: 'pointer',
+                                        fontSize: '12px',
+                                        textDecoration: task.completed ? 'line-through' : 'none',
+                                        color: task.completed ? 'var(--text-muted)' : 'var(--text-white)',
+                                        borderLeft: `2.5px solid ${task.completed ? '#10b981' : '#f59e0b'}`
+                                      }}
+                                      className="file-item-hover"
+                                    >
+                                      <i className={`far ${task.completed ? 'fa-check-circle' : 'fa-circle'}`} style={{ color: task.completed ? '#10b981' : 'var(--text-muted)', fontSize: '13px' }}></i>
+                                      <span>{task.text}</span>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
 
                               {/* Add Task Quick Box */}
                               <div style={{ display: 'flex', gap: '6px', marginTop: '4px' }}>
