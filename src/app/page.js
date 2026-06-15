@@ -1,66 +1,2745 @@
-import Image from "next/image";
-import styles from "./page.module.css";
+'use client';
 
-export default function Home() {
+import React, { useState, useEffect, useRef } from 'react';
+
+export default function App() {
+  // Config & settings states
+  const [settings, setSettings] = useState({
+    rawLogsFolder: "./raw_logs",
+    trimmedLogsFolder: "./trimmed_logs",
+    reflectionsFolder: "./reflections",
+    todosFolder: "./todos",
+    aiProvider: "Gemini",
+    geminiApiKey: "",
+    geminiModel: "gemini-2.5-flash",
+    openaiApiKey: "",
+    openaiModel: "gpt-4o-mini",
+    ollamaUrl: "http://localhost:11434",
+    ollamaModel: "llama3",
+    sarvamApiKey: "",
+    sarvamUrl: "https://api.sarvam.ai",
+    ragMode: "full_file",
+    absolutePath: ""
+  });
+
+  // Folder Files lists
+  const [rawFiles, setRawFiles] = useState([]);
+  const [trimmedFiles, setTrimmedFiles] = useState([]);
+  const [reflectionFiles, setReflectionFiles] = useState([]);
+  const [todoFiles, setTodoFiles] = useState([]);
+
+  // Editor states
+  const [openTabs, setOpenTabs] = useState(['dashboard', 'multi-log']);
+  const [activeTab, setActiveTab] = useState('dashboard');
+  const [activeSidebarTab, setActiveSidebarTab] = useState('explorer'); // explorer, chat, notebook, settings
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
+
+  // Todo states
+  const [todosData, setTodosData] = useState([]);
+  const [todosStats, setTodosStats] = useState({ completed: 0, total: 0, percent: 0 });
+  const [selectedTodoDate, setSelectedTodoDate] = useState('');
+  const [newTodoText, setNewTodoText] = useState('');
+
+  // Report & insights states
+  const [reportInsights, setReportInsights] = useState([]);
+  const [reportWidgets, setReportWidgets] = useState([]);
+  const [reportHabits, setReportHabits] = useState([]);
+  const [showDashboardConfig, setShowDashboardConfig] = useState(false);
+
+  // Active view file state
+  const [viewedFileContent, setViewedFileContent] = useState('');
+  const [viewedFileName, setViewedFileName] = useState('');
+  const [viewedFileFolder, setViewedFileFolder] = useState('');
+  const [isEditingFile, setIsEditingFile] = useState(false);
+
+  // Lightbox zoom states
+  const [lightboxLogIndex, setLightboxLogIndex] = useState(-1);
+  const [lightboxFontSize, setLightboxFontSize] = useState(14);
+  const [lightboxViewMode, setLightboxViewMode] = useState('timeline'); // timeline, raw
+  const [lightboxNoteFileName, setLightboxNoteFileName] = useState('');
+  const [lightboxNoteContent, setLightboxNoteContent] = useState('');
+  const [rawLogTextContent, setRawLogTextContent] = useState(''); // Raw log file text for lightbox
+
+  // Collapsible Explorer folders
+  const [isRawCollapsed, setIsRawCollapsed] = useState(false);
+  const [isTrimmedCollapsed, setIsTrimmedCollapsed] = useState(false);
+  const [isReflectionsCollapsed, setIsReflectionsCollapsed] = useState(false);
+  const [isTodosCollapsed, setIsTodosCollapsed] = useState(false);
+
+  // Resizable sidebar states
+  const [sidebarWidth, setSidebarWidth] = useState(280);
+  const [isSidebarFullscreen, setIsSidebarFullscreen] = useState(false);
+
+  // Reflection Notebook states
+  const [noteFileName, setNoteFileName] = useState('');
+  const [noteContent, setNoteContent] = useState('');
+  const [isCreatingNewNote, setIsCreatingNewNote] = useState(false);
+
+  // Chat states
+  const [chatInput, setChatInput] = useState('');
+  const [chatMessages, setChatMessages] = useState([
+    { role: 'assistant', text: 'Hello! I am your Weekly Review AI assistant. How can I help you analyze your journals, edit reflections, or update tasks today?' }
+  ]);
+  const [chatMode, setChatMode] = useState('full_file'); // full_file, semantic_search
+  const [isChatLoading, setIsChatLoading] = useState(false);
+  const [chatSendContext, setChatSendContext] = useState(true); // whether to attach log files as RAG context
+  const [chatSendDbContext, setChatSendDbContext] = useState(false); // whether to attach dashboard config context
+
+  // App notification state
+  const [notification, setNotification] = useState(null);
+
+  // Dark/Light Theme state
+  const [appTheme, setAppTheme] = useState('dark');
+
+  // Todo widget view state (list or chart)
+  const [todoWidgetView, setTodoWidgetView] = useState('list');
+
+  const messagesEndRef = useRef(null);
+  const textareaRef = useRef(null);
+
+  // Auto-grow chat textarea
+  useEffect(() => {
+    if (textareaRef.current) {
+      textareaRef.current.style.height = 'auto';
+      textareaRef.current.style.height = `${Math.min(200, textareaRef.current.scrollHeight)}px`;
+    }
+  }, [chatInput]);
+
+  // Trigger brief alert notification
+  const showNotification = (message, type = 'info') => {
+    setNotification({ message, type });
+    setTimeout(() => setNotification(null), 4000);
+  };
+
+  // Initial Load
+  useEffect(() => {
+    fetchSettings();
+    loadAllDirectories();
+    loadReportInsights();
+    loadTodos();
+    if (typeof window !== 'undefined') {
+      const savedSize = localStorage.getItem('helper_lightbox_font_size');
+      if (savedSize) {
+        setLightboxFontSize(parseInt(savedSize, 10));
+      }
+    }
+  }, []);
+
+  // Keyboard navigation for Lightbox
+  useEffect(() => {
+    const handleKeyDown = (e) => {
+      if (lightboxLogIndex === -1) return;
+      if (e.key === 'ArrowLeft') {
+        navigateLightbox(-1);
+      } else if (e.key === 'ArrowRight') {
+        navigateLightbox(1);
+      } else if (e.key === 'Escape') {
+        setLightboxLogIndex(-1);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [lightboxLogIndex, reportInsights]);
+
+  // Keyboard navigation for Daily To-do date when active tab is dashboard
+  useEffect(() => {
+    const handleKeyDown = (e) => {
+      if (activeTab !== 'dashboard') return;
+      if (lightboxLogIndex !== -1) return;
+      
+      const tag = document.activeElement?.tagName?.toLowerCase();
+      if (tag === 'input' || tag === 'textarea') return;
+
+      if (e.key === 'ArrowLeft') {
+        // Older todo (index + 1 in todosData, since sorted descending)
+        const currentIndex = todosData.findIndex(d => d.date === selectedTodoDate);
+        if (currentIndex !== -1 && currentIndex < todosData.length - 1) {
+          setSelectedTodoDate(todosData[currentIndex + 1].date);
+        }
+      } else if (e.key === 'ArrowRight') {
+        // Newer todo (index - 1 in todosData, since sorted descending)
+        const currentIndex = todosData.findIndex(d => d.date === selectedTodoDate);
+        if (currentIndex > 0) {
+          setSelectedTodoDate(todosData[currentIndex - 1].date);
+        }
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [activeTab, lightboxLogIndex, todosData, selectedTodoDate]);
+
+  // Scroll to bottom of chat
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [chatMessages]);
+
+  const loadAllDirectories = async () => {
+    fetchFolderFiles('rawLogsFolder', setRawFiles);
+    fetchFolderFiles('trimmedLogsFolder', setTrimmedFiles);
+    fetchFolderFiles('reflectionsFolder', setReflectionFiles);
+    fetchFolderFiles('todosFolder', setTodoFiles);
+  };
+
+  const fetchSettings = async () => {
+    try {
+      const res = await fetch('/api/settings');
+      const data = await res.json();
+      if (data && !data.error) {
+        setSettings(data);
+        setChatMode(data.ragMode || 'full_file');
+      }
+    } catch (err) {
+      showNotification('Failed to load settings: ' + err.message, 'error');
+    }
+  };
+
+  const saveSettings = async (updated) => {
+    try {
+      const res = await fetch('/api/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(updated)
+      });
+      const data = await res.json();
+      if (data.success) {
+        setSettings(data.settings);
+        showNotification('Settings saved successfully!');
+        loadAllDirectories();
+      } else {
+        showNotification(data.error, 'error');
+      }
+    } catch (err) {
+      showNotification('Error saving settings: ' + err.message, 'error');
+    }
+  };
+
+  const fetchFolderFiles = async (folderKey, setter) => {
+    try {
+      const res = await fetch(`/api/files?folder=${folderKey}`);
+      const data = await res.json();
+      if (data.files) {
+        setter(data.files);
+      }
+    } catch (err) {
+      console.error(`Error loading folder ${folderKey}:`, err);
+    }
+  };
+
+  const loadReportInsights = async () => {
+    try {
+      const res = await fetch('/api/report');
+      const data = await res.json();
+      if (data.dailyInsights) {
+        setReportInsights(data.dailyInsights);
+      }
+      if (data.reportConfig?.widgets) {
+        setReportWidgets(data.reportConfig.widgets);
+      }
+      if (data.reportConfig?.habits) {
+        setReportHabits(data.reportConfig.habits);
+      }
+    } catch (err) {
+      console.error('Error loading report insights:', err);
+    }
+  };
+
+  const saveReportConfig = async (widgets, habits) => {
+    try {
+      const res = await fetch('/api/report', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ widgets, habits })
+      });
+      const data = await res.json();
+      if (data.success) {
+        setReportWidgets(data.reportConfig.widgets || []);
+        setReportHabits(data.reportConfig.habits || []);
+        showNotification('Report config updated!');
+        loadReportInsights(); // Re-parse logs with new habits/widgets context
+      }
+    } catch (err) {
+      showNotification('Failed to save report config: ' + err.message, 'error');
+    }
+  };
+
+  const saveReportWidgets = async (widgets) => {
+    await saveReportConfig(widgets, reportHabits);
+  };
+
+  const generateTodosFromLogs = async () => {
+    showNotification('Generating Todo files from log dates...', 'info');
+    try {
+      const res = await fetch('/api/todos', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'generate' })
+      });
+      const data = await res.json();
+      if (data.success) {
+        showNotification(`Generated ${data.count} new Todo files!`, 'success');
+        loadAllDirectories();
+        loadTodos();
+      } else {
+        showNotification(data.error || 'Failed to generate todos', 'error');
+      }
+    } catch (err) {
+      showNotification('Error generating todos: ' + err.message, 'error');
+    }
+  };
+
+  const loadTodos = async () => {
+    try {
+      const res = await fetch('/api/todos');
+      const data = await res.json();
+      if (data.todos) {
+        setTodosData(data.todos);
+        setTodosStats(data.stats);
+        if (data.todos.length > 0 && !selectedTodoDate) {
+          setSelectedTodoDate(data.todos[0].date);
+        }
+      }
+    } catch (err) {
+      console.error('Error loading todos:', err);
+    }
+  };
+
+  const toggleTodoTask = async (fileName, taskIndex, currentStatus) => {
+    try {
+      const res = await fetch('/api/todos', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fileName,
+          taskIndex,
+          completed: !currentStatus
+        })
+      });
+      const data = await res.json();
+      if (data.success) {
+        showNotification('Task status synchronized!');
+        loadTodos();
+        loadReportInsights(); // Re-render todo widget stats
+      }
+    } catch (err) {
+      showNotification('Error updating task: ' + err.message, 'error');
+    }
+  };
+
+  const createDailyTodoFile = async (dateStr) => {
+    const formattedDate = dateStr.replace(/-/g, '_');
+    const fileName = `todo_${formattedDate}.md`;
+    const defaultContent = `# To-dos - ${dateStr}\n- [ ] Write tasks from Discord here...\n`;
+
+    try {
+      const res = await fetch('/api/files', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          folder: 'todosFolder',
+          file: fileName,
+          content: defaultContent
+        })
+      });
+      const data = await res.json();
+      if (data.success) {
+        showNotification(`Created task file for ${dateStr}!`);
+        loadTodos();
+        fetchFolderFiles('todosFolder', setTodoFiles);
+      }
+    } catch (err) {
+      showNotification('Failed to create to-do file: ' + err.message, 'error');
+    }
+  };
+
+  const addTodoTaskDirectly = async (fileName, text) => {
+    if (!text.trim()) return;
+    try {
+      // Find existing file content
+      const fileRes = await fetch(`/api/files?folder=todosFolder&file=${fileName}`);
+      const fileData = await fileRes.json();
+      
+      if (fileData.content) {
+        const updatedContent = fileData.content.trim() + `\n- [ ] ${text}\n`;
+        const writeRes = await fetch('/api/files', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            folder: 'todosFolder',
+            file: fileName,
+            content: updatedContent
+          })
+        });
+        const writeData = await writeRes.json();
+        if (writeData.success) {
+          setNewTodoText('');
+          showNotification('Task added!');
+          loadTodos();
+        }
+      }
+    } catch (err) {
+      showNotification('Failed to append task: ' + err.message, 'error');
+    }
+  };
+
+  const runTrimmer = async () => {
+    try {
+      showNotification('Running log trimmer...', 'info');
+      const res = await fetch('/api/trim', { method: 'POST' });
+      const data = await res.json();
+      if (data.success) {
+        showNotification(`Successfully trimmed ${data.count} daily logs!`, 'success');
+        loadAllDirectories();
+        loadReportInsights();
+      } else {
+        showNotification(data.error, 'error');
+      }
+    } catch (err) {
+      showNotification('Trimming failed: ' + err.message, 'error');
+    }
+  };
+
+  const runAIAnalysis = async () => {
+    showNotification('Running AI semantic log analysis...', 'info');
+    try {
+      const res = await fetch('/api/report?forceAI=true');
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Server error occurred');
+      }
+      setReportInsights(data.dailyInsights);
+      if (data.reportConfig?.widgets) {
+        setReportWidgets(data.reportConfig.widgets);
+      }
+      if (data.reportConfig?.habits) {
+        setReportHabits(data.reportConfig.habits);
+      }
+      showNotification('AI analysis complete!', 'success');
+    } catch (err) {
+      alert(`AI Re-analysis Failed!\n\nReason: ${err.message}`);
+      showNotification(`AI Re-analysis failed: ${err.message}`, 'error');
+    }
+  };
+
+
+  // Tab & file viewing handlers
+  const openFile = async (folderKey, fileName) => {
+    try {
+      const res = await fetch(`/api/files?folder=${folderKey}&file=${fileName}`);
+      const data = await res.json();
+      if (data.content !== undefined) {
+        setViewedFileContent(data.content);
+        setViewedFileName(fileName);
+        setViewedFileFolder(folderKey);
+        setIsEditingFile(false);
+
+        // Add to active tabs if not present
+        const tabId = `${folderKey}:${fileName}`;
+        if (!openTabs.includes(tabId)) {
+          setOpenTabs([...openTabs, tabId]);
+        }
+        setActiveTab(tabId);
+      }
+    } catch (err) {
+      showNotification('Error loading file: ' + err.message, 'error');
+    }
+  };
+
+  const saveEditedFile = async () => {
+    try {
+      const res = await fetch('/api/files', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          folder: viewedFileFolder,
+          file: viewedFileName,
+          content: viewedFileContent
+        })
+      });
+      const data = await res.json();
+      if (data.success) {
+        showNotification('File saved successfully!');
+        setIsEditingFile(false);
+        loadAllDirectories();
+        loadTodos();
+        loadReportInsights();
+      }
+    } catch (err) {
+      showNotification('Failed to save file: ' + err.message, 'error');
+    }
+  };
+
+  const closeTab = (tabId, e) => {
+    e.stopPropagation();
+    const updated = openTabs.filter(t => t !== tabId);
+    setOpenTabs(updated);
+    if (activeTab === tabId && updated.length > 0) {
+      setActiveTab(updated[updated.length - 1]);
+    }
+  };
+
+  // Lightbox zoom navigator
+  const openLightbox = async (index) => {
+    setLightboxLogIndex(index);
+    if (index === -1 || reportInsights.length === 0) return;
+    
+    const insight = reportInsights[index];
+    
+    // Fetch raw log content for the left panel.
+    try {
+      const res = await fetch(`/api/files?folder=trimmedLogsFolder&file=${insight.fileName}`);
+      const data = await res.json();
+      if (data.content !== undefined) {
+        setRawLogTextContent(data.content);
+      }
+    } catch (err) {
+      console.error('Failed to load raw log for lightbox:', err);
+    }
+
+    // Set a default save-filename for the notebook panel if none is set yet.
+    // This does NOT clear note content — the notebook is a persistent scratchpad.
+    setLightboxNoteFileName(prev => {
+      if (prev && prev.trim()) return prev; // keep whatever the user had
+      const today = new Date().toISOString().split('T')[0].replace(/-/g, '_');
+      return `reflection_${today}.md`;
+    });
+  };
+
+  const navigateLightbox = (direction) => {
+    if (lightboxLogIndex === -1 || reportInsights.length === 0) return;
+    let nextIndex = lightboxLogIndex + direction;
+    if (nextIndex < 0) nextIndex = reportInsights.length - 1;
+    if (nextIndex >= reportInsights.length) nextIndex = 0;
+    openLightbox(nextIndex);
+  };
+
+  const saveLightboxReflectionNote = async () => {
+    if (!lightboxNoteFileName.trim()) return;
+    try {
+      const res = await fetch('/api/files', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          folder: 'reflectionsFolder',
+          file: lightboxNoteFileName,
+          content: lightboxNoteContent
+        })
+      });
+      const data = await res.json();
+      if (data.success) {
+        showNotification('Reflection note saved directly from zoom view!', 'success');
+        fetchFolderFiles('reflectionsFolder', setReflectionFiles);
+      }
+    } catch (err) {
+      showNotification('Failed to save reflection: ' + err.message, 'error');
+    }
+  };
+
+  // Reflections Notebook handlers
+  const loadNoteForEditing = async (fileName) => {
+    try {
+      const res = await fetch(`/api/files?folder=reflectionsFolder&file=${fileName}`);
+      const data = await res.json();
+      if (data.content !== undefined) {
+        setNoteFileName(fileName);
+        setNoteContent(data.content);
+        setIsCreatingNewNote(false);
+      }
+    } catch (err) {
+      showNotification('Failed to load note: ' + err.message, 'error');
+    }
+  };
+
+  const saveReflectionNote = async () => {
+    if (!noteFileName.trim()) {
+      showNotification('Please enter a note filename.', 'error');
+      return;
+    }
+    const cleanFileName = noteFileName.endsWith('.md') ? noteFileName : `${noteFileName}.md`;
+    try {
+      const res = await fetch('/api/files', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          folder: 'reflectionsFolder',
+          file: cleanFileName,
+          content: noteContent
+        })
+      });
+      const data = await res.json();
+      if (data.success) {
+        showNotification('Reflection note saved!');
+        setNoteFileName(cleanFileName);
+        fetchFolderFiles('reflectionsFolder', setReflectionFiles);
+      }
+    } catch (err) {
+      showNotification('Failed to save note: ' + err.message, 'error');
+    }
+  };
+
+  const handleCreateNewNote = () => {
+    setNoteFileName('');
+    setNoteContent('# Reflection Note\nDate: ' + new Date().toISOString().split('T')[0] + '\n\n- Write reflections here...\n');
+    setIsCreatingNewNote(true);
+  };
+
+  // AI Chat Handlers
+  const handleChatSubmit = async (e) => {
+    e.preventDefault();
+    if (!chatInput.trim()) return;
+
+    const userMsg = { role: 'user', text: chatInput };
+    setChatMessages(prev => [...prev, userMsg]);
+    setChatInput('');
+    setIsChatLoading(true);
+
+    try {
+      const res = await fetch('/api/ai/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          message: userMsg.text,
+          mode: chatMode,
+          noContext: !chatSendContext,
+          sendDbContext: chatSendDbContext
+        })
+      });
+      const data = await res.json();
+      if (data.reply) {
+        let aiText = data.reply;
+        
+        // Parse for WRITE_FILE instruction trigger
+        const writeFileIndex = aiText.indexOf('[WRITE_FILE]:');
+        if (writeFileIndex !== -1) {
+          const instructionBlock = aiText.substring(writeFileIndex);
+          aiText = aiText.substring(0, writeFileIndex).trim();
+
+          const parts = instructionBlock.replace('[WRITE_FILE]:', '').split('|');
+          if (parts.length >= 3) {
+            const folderKey = parts[0].trim();
+            const fileName = parts[1].trim();
+            const content = parts.slice(2).join('|').trim();
+
+            // Execute the local write file operation
+            await executeChatWriteCallback(folderKey, fileName, content);
+          }
+        }
+
+        setChatMessages(prev => [...prev, { role: 'assistant', text: aiText }]);
+      } else {
+        setChatMessages(prev => [...prev, { role: 'assistant', text: `Error: ${data.error || 'Unknown response format'}` }]);
+      }
+    } catch (err) {
+      setChatMessages(prev => [...prev, { role: 'assistant', text: `Network error: ${err.message}` }]);
+    } finally {
+      setIsChatLoading(false);
+    }
+  };
+
+  const handleKeyDown = (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      handleChatSubmit(e);
+    }
+  };
+
+  const startNewChat = () => {
+    if (confirm("Start a new chat session? This will clear current messages.")) {
+      setChatMessages([
+        { role: 'assistant', text: 'Hello! I am your Weekly Review AI assistant. How can I help you analyze your journals, edit reflections, or update tasks today?' }
+      ]);
+      setChatInput('');
+    }
+  };
+
+  const deleteChat = () => {
+    if (confirm("Delete this chat? All messages will be permanently cleared.")) {
+      setChatMessages([]);
+      setChatInput('');
+    }
+  };
+
+  const executeChatWriteCallback = async (folderKey, fileName, content) => {
+    try {
+      const res = await fetch('/api/files', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          folder: folderKey,
+          file: fileName,
+          content
+        })
+      });
+      const data = await res.json();
+      if (data.success) {
+        showNotification(`AI updated file: ${fileName}!`, 'success');
+        loadAllDirectories();
+        loadTodos();
+        loadReportInsights();
+      }
+    } catch (err) {
+      console.error('Failed to run AI file write callback:', err);
+    }
+  };
+
+  const handleImportFiles = async (e, folderKey) => {
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+
+    showNotification(`Importing ${files.length} files...`, 'info');
+    let successCount = 0;
+
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i];
+      const reader = new FileReader();
+
+      await new Promise((resolve) => {
+        reader.onload = async (event) => {
+          const content = event.target.result;
+          try {
+            const res = await fetch('/api/files', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                folder: folderKey,
+                file: file.name,
+                content
+              })
+            });
+            const data = await res.json();
+            if (data.success) {
+              successCount++;
+            }
+          } catch (err) {
+            console.error(`Failed to upload file ${file.name}:`, err);
+          }
+          resolve();
+        };
+        reader.readAsText(file);
+      });
+    }
+
+    showNotification(`Successfully imported ${successCount} files!`, 'success');
+    loadAllDirectories();
+    loadTodos();
+    loadReportInsights();
+    e.target.value = '';
+  };
+
+  const createNewFileInFolder = async (folderKey) => {
+    let defaultName = 'new_file.md';
+    if (folderKey === 'todosFolder') {
+      const today = new Date().toISOString().split('T')[0];
+      defaultName = `todo_${today.replace(/-/g, '_')}.md`;
+    } else if (folderKey === 'rawLogsFolder') {
+      const today = new Date().toISOString().split('T')[0];
+      defaultName = `${today.replace(/-/g, '_')}.md`;
+    } else if (folderKey === 'reflectionsFolder') {
+      defaultName = `reflection_${new Date().toISOString().split('T')[0].replace(/-/g, '_')}.md`;
+    }
+    
+    const fileName = prompt(`Enter filename for the new file:`, defaultName);
+    if (!fileName) return;
+
+    const cleanFileName = fileName.endsWith('.md') ? fileName : `${fileName}.md`;
+    let initialContent = '# New File\n';
+    if (folderKey === 'todosFolder') {
+      const dateStr = cleanFileName.replace('todo_', '').replace('.md', '').replace(/_/g, '-');
+      initialContent = `# To-dos - ${dateStr}\n- [ ] `;
+    } else if (folderKey === 'rawLogsFolder') {
+      initialContent = `# Journal\n\n### 4. Daily log:\n`;
+    }
+
+    try {
+      const res = await fetch('/api/files', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          folder: folderKey,
+          file: cleanFileName,
+          content: initialContent
+        })
+      });
+      const data = await res.json();
+      if (data.success) {
+        showNotification(`Created file "${cleanFileName}"!`, 'success');
+        loadAllDirectories();
+        loadTodos();
+        loadReportInsights();
+        openFile(folderKey, cleanFileName);
+      }
+    } catch (err) {
+      showNotification('Failed to create file: ' + err.message, 'error');
+    }
+  };
+
+  const deleteFileFromFolder = async (folderKey, fileName, e) => {
+    e.stopPropagation();
+    if (!confirm(`Are you sure you want to delete "${fileName}"?`)) return;
+
+    try {
+      const res = await fetch(`/api/files?folder=${folderKey}&file=${fileName}`, {
+        method: 'DELETE'
+      });
+      const data = await res.json();
+      if (data.success) {
+        showNotification(`Deleted file "${fileName}"!`, 'success');
+        
+        const tabId = `${folderKey}:${fileName}`;
+        const updatedTabs = openTabs.filter(t => t !== tabId);
+        setOpenTabs(updatedTabs);
+        if (activeTab === tabId) {
+          if (updatedTabs.length > 0) {
+            setActiveTab(updatedTabs[updatedTabs.length - 1]);
+          } else {
+            setActiveTab('dashboard');
+          }
+        }
+        
+        if (viewedFileName === fileName && viewedFileFolder === folderKey) {
+          setViewedFileContent('');
+          setViewedFileName('');
+          setViewedFileFolder('');
+          setIsEditingFile(false);
+        }
+
+        loadAllDirectories();
+        loadTodos();
+        loadReportInsights();
+      }
+    } catch (err) {
+      showNotification('Failed to delete file: ' + err.message, 'error');
+    }
+  };
+
+  const deleteAllFilesInFolder = async (folderKey, fileList, e) => {
+    e.stopPropagation();
+    if (fileList.length === 0) { showNotification('Folder is already empty.', 'info'); return; }
+    if (!confirm(`Delete ALL ${fileList.length} file(s) in this folder? This cannot be undone.`)) return;
+    let deleted = 0;
+    for (const file of fileList) {
+      try {
+        const res = await fetch(`/api/files?folder=${folderKey}&file=${file.name}`, { method: 'DELETE' });
+        const data = await res.json();
+        if (data.success) deleted++;
+      } catch {}
+    }
+    showNotification(`Deleted ${deleted} of ${fileList.length} file(s).`, 'success');
+    loadAllDirectories();
+    loadTodos();
+    loadReportInsights();
+  };
+
+  const toggleAppTheme = () => {
+    const nextTheme = appTheme === 'dark' ? 'light' : 'dark';
+    setAppTheme(nextTheme);
+    document.documentElement.setAttribute('data-theme', nextTheme);
+  };
+
+  // Custom SVG Bar Chart calculation
+  const maxWordCount = reportInsights.length > 0 ? Math.max(...reportInsights.map(d => d.wordCount), 100) : 100;
+  
   return (
-    <div className={styles.page}>
-      <main className={styles.main}>
-        <Image
-          className={styles.logo}
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className={styles.intro}>
-          <h1>To get started, edit the page.js file.</h1>
-          <p>
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              Learning
-            </a>{" "}
-            center.
-          </p>
+    <div className="app-container" style={{ display: 'flex', flexDirection: 'column', height: '100vh', width: '100vw' }}>
+      
+      {/* Toast Alert Notification */}
+      {notification && (
+        <div style={{
+          position: 'fixed',
+          top: '20px',
+          right: '20px',
+          backgroundColor: notification.type === 'error' ? '#ef4444' : notification.type === 'success' ? '#10b981' : '#007acc',
+          color: '#ffffff',
+          padding: '10px 16px',
+          borderRadius: '6px',
+          boxShadow: '0 4px 12px rgba(0,0,0,0.3)',
+          zIndex: 9999,
+          fontSize: '13px',
+          fontWeight: '500',
+          display: 'flex',
+          alignItems: 'center',
+          gap: '8px',
+          animation: 'fadeIn 0.2s ease-out'
+        }}>
+          <i className={`fas ${notification.type === 'error' ? 'fa-exclamation-circle' : notification.type === 'success' ? 'fa-check-circle' : 'fa-info-circle'}`}></i>
+          {notification.message}
         </div>
-        <div className={styles.ctas}>
-          <a
-            className={styles.primary}
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className={styles.logo}
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={16}
-            />
-            Deploy Now
-          </a>
-          <a
-            className={styles.secondary}
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
+      )}
+
+      {/* Main layout pane */}
+      <div className="main-layout">
+        
+        {/* Leftmost Activity Bar Strip */}
+        <div className="activity-bar">
+          <div className="activity-icons">
+            <button 
+              className={`activity-btn ${activeSidebarTab === 'explorer' && !isSidebarCollapsed ? 'active' : ''}`}
+              title="File Explorer"
+              onClick={() => {
+                if (activeSidebarTab === 'explorer') {
+                  setIsSidebarCollapsed(!isSidebarCollapsed);
+                } else {
+                  setActiveSidebarTab('explorer');
+                  setIsSidebarCollapsed(false);
+                }
+              }}
+            >
+              <i className="fas fa-folder fa-lg"></i>
+            </button>
+            <button 
+              className={`activity-btn ${activeSidebarTab === 'chat' && !isSidebarCollapsed ? 'active' : ''}`}
+              title="AI RAG Assistant"
+              onClick={() => {
+                if (activeSidebarTab === 'chat') {
+                  setIsSidebarCollapsed(!isSidebarCollapsed);
+                } else {
+                  setActiveSidebarTab('chat');
+                  setIsSidebarCollapsed(false);
+                }
+              }}
+            >
+              <i className="fas fa-comments fa-lg"></i>
+            </button>
+            <button 
+              className={`activity-btn ${activeSidebarTab === 'notebook' && !isSidebarCollapsed ? 'active' : ''}`}
+              title="Reflection Notebook"
+              onClick={() => {
+                if (activeSidebarTab === 'notebook') {
+                  setIsSidebarCollapsed(!isSidebarCollapsed);
+                } else {
+                  setActiveSidebarTab('notebook');
+                  setIsSidebarCollapsed(false);
+                }
+              }}
+            >
+              <i className="fas fa-book fa-lg"></i>
+            </button>
+          </div>
+
+          <div className="activity-icons">
+            <button className="activity-btn" onClick={toggleAppTheme} title="Toggle Dark/Light Mode">
+              <i className={`fas ${appTheme === 'dark' ? 'fa-sun' : 'fa-moon'} fa-lg`}></i>
+            </button>
+            <button 
+              className={`activity-btn ${activeSidebarTab === 'settings' && !isSidebarCollapsed ? 'active' : ''}`}
+              title="Settings Config"
+              onClick={() => {
+                if (activeSidebarTab === 'settings') {
+                  setIsSidebarCollapsed(!isSidebarCollapsed);
+                } else {
+                  setActiveSidebarTab('settings');
+                  setIsSidebarCollapsed(false);
+                }
+              }}
+            >
+              <i className="fas fa-cog fa-lg"></i>
+            </button>
+          </div>
         </div>
-      </main>
+
+        {/* Collapsible Left Side Panel */}
+        <div 
+          className={`sidebar-panel ${isSidebarCollapsed ? 'collapsed' : ''}`}
+          style={{ 
+            width: isSidebarCollapsed ? 0 : (isSidebarFullscreen ? '100%' : `${sidebarWidth}px`), 
+            transition: isSidebarCollapsed ? 'width 0.2s ease' : 'none' 
+          }}
+        >
+          
+          {/* Sidebar Tab 1: File Explorer */}
+          {activeSidebarTab === 'explorer' && (
+            <>
+              <div className="sidebar-header">
+                <span>File Explorer</span>
+                <button 
+                  onClick={runTrimmer} 
+                  style={{ background: 'transparent', border: 'none', color: 'var(--text-link)', cursor: 'pointer', fontSize: '11px', fontWeight: 'bold' }}
+                  title="Scan raw journals and extract daily logs to Folder B"
+                >
+                  <i className="fas fa-cut"></i> Trim Logs
+                </button>
+              </div>
+              <div className="sidebar-content" style={{ padding: '10px 14px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                
+                {/* ── Raw Logs ── */}
+                <div>
+                  <div style={{ display: 'flex', alignItems: 'center', marginBottom: '2px' }}>
+                    <div
+                      onClick={() => setIsRawCollapsed(!isRawCollapsed)}
+                      style={{ display: 'flex', alignItems: 'center', gap: '5px', flexGrow: 1, cursor: 'pointer', padding: '3px 0', userSelect: 'none' }}
+                    >
+                      <i className={`fas ${isRawCollapsed ? 'fa-chevron-right' : 'fa-chevron-down'}`} style={{ fontSize: '9px', width: '10px', color: 'var(--text-muted)' }}></i>
+                      <i className={`fas ${isRawCollapsed ? 'fa-folder' : 'fa-folder-open'}`} style={{ fontSize: '12px', color: 'var(--text-main)', opacity: 0.85 }}></i>
+                      <span style={{ fontSize: '11px', fontWeight: '600', color: 'var(--text-white)', opacity: 0.85, letterSpacing: '0.04em', textTransform: 'uppercase' }}>Raw Logs</span>
+                      <span style={{ fontSize: '10px', color: 'var(--text-muted)', opacity: 0.7 }}>({rawFiles.length})</span>
+                    </div>
+                    <div style={{ display: 'flex', gap: '2px', alignItems: 'center', opacity: 0, transition: 'opacity 0.15s' }} className="folder-actions">
+                      <button onClick={(e) => { e.stopPropagation(); document.getElementById('raw-file-uploader').click(); }} style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '11px', padding: '2px 4px', borderRadius: '3px' }} title="Import files">
+                        <i className="fas fa-file-import"></i>
+                      </button>
+                      <input type="file" id="raw-file-uploader" multiple accept=".md,.txt" style={{ display: 'none' }} onChange={(e) => handleImportFiles(e, 'rawLogsFolder')} />
+                      <button onClick={(e) => { e.stopPropagation(); createNewFileInFolder('rawLogsFolder'); }} style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '11px', padding: '2px 4px', borderRadius: '3px' }} title="New file">
+                        <i className="fas fa-plus"></i>
+                      </button>
+                      <button onClick={(e) => deleteAllFilesInFolder('rawLogsFolder', rawFiles, e)} style={{ background: 'transparent', border: 'none', color: '#ef4444', cursor: 'pointer', fontSize: '11px', padding: '2px 4px', borderRadius: '3px', opacity: 0.7 }} title="Delete all files">
+                        <i className="fas fa-trash"></i>
+                      </button>
+                    </div>
+                  </div>
+                  {!isRawCollapsed && (
+                    <div style={{ display: 'flex', flexDirection: 'column', paddingLeft: '16px' }}>
+                      {rawFiles.length === 0 ? (
+                        <span style={{ fontSize: '11px', color: 'var(--text-muted)', opacity: 0.5, padding: '2px 4px' }}>Empty</span>
+                      ) : (
+                        rawFiles.map(file => (
+                          <div key={file.name} onClick={() => openFile('rawLogsFolder', file.name)} style={{ fontSize: '12px', cursor: 'pointer', padding: '2px 6px', borderRadius: '3px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }} className="file-item-hover">
+                            <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'flex', alignItems: 'center', gap: '5px', color: 'var(--text-main)' }}>
+                              <i className="far fa-file-alt" style={{ fontSize: '11px', opacity: 0.5 }}></i> {file.name}
+                            </div>
+                            <button onClick={(e) => deleteFileFromFolder('rawLogsFolder', file.name, e)} style={{ background: 'transparent', border: 'none', color: '#ef4444', cursor: 'pointer', fontSize: '11px', padding: '2px' }} className="delete-btn" title="Delete">
+                              <i className="fas fa-trash-alt"></i>
+                            </button>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* ── Trimmed Logs ── */}
+                <div>
+                  <div style={{ display: 'flex', alignItems: 'center', marginBottom: '2px' }}>
+                    <div onClick={() => setIsTrimmedCollapsed(!isTrimmedCollapsed)} style={{ display: 'flex', alignItems: 'center', gap: '5px', flexGrow: 1, cursor: 'pointer', padding: '3px 0', userSelect: 'none' }}>
+                      <i className={`fas ${isTrimmedCollapsed ? 'fa-chevron-right' : 'fa-chevron-down'}`} style={{ fontSize: '9px', width: '10px', color: 'var(--text-muted)' }}></i>
+                      <i className={`fas ${isTrimmedCollapsed ? 'fa-folder' : 'fa-folder-open'}`} style={{ fontSize: '12px', color: 'var(--text-main)', opacity: 0.85 }}></i>
+                      <span style={{ fontSize: '11px', fontWeight: '600', color: 'var(--text-white)', opacity: 0.85, letterSpacing: '0.04em', textTransform: 'uppercase' }}>Trimmed Logs</span>
+                      <span style={{ fontSize: '10px', color: 'var(--text-muted)', opacity: 0.7 }}>({trimmedFiles.length})</span>
+                    </div>
+                    <div style={{ display: 'flex', gap: '2px', alignItems: 'center', opacity: 0, transition: 'opacity 0.15s' }} className="folder-actions">
+                      <button onClick={(e) => { e.stopPropagation(); createNewFileInFolder('trimmedLogsFolder'); }} style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '11px', padding: '2px 4px', borderRadius: '3px' }} title="New file">
+                        <i className="fas fa-plus"></i>
+                      </button>
+                      <button onClick={(e) => deleteAllFilesInFolder('trimmedLogsFolder', trimmedFiles, e)} style={{ background: 'transparent', border: 'none', color: '#ef4444', cursor: 'pointer', fontSize: '11px', padding: '2px 4px', borderRadius: '3px', opacity: 0.7 }} title="Delete all files">
+                        <i className="fas fa-trash"></i>
+                      </button>
+                    </div>
+                  </div>
+                  {!isTrimmedCollapsed && (
+                    <div style={{ display: 'flex', flexDirection: 'column', paddingLeft: '16px' }}>
+                      {trimmedFiles.length === 0 ? (
+                        <span style={{ fontSize: '11px', color: 'var(--text-muted)', opacity: 0.5, padding: '2px 4px' }}>Run Trim Logs to generate</span>
+                      ) : (
+                        trimmedFiles.map(file => (
+                          <div key={file.name} onClick={() => openFile('trimmedLogsFolder', file.name)} style={{ fontSize: '12px', cursor: 'pointer', padding: '2px 6px', borderRadius: '3px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }} className="file-item-hover">
+                            <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'flex', alignItems: 'center', gap: '5px', color: 'var(--text-main)' }}>
+                              <i className="far fa-file-alt" style={{ fontSize: '11px', opacity: 0.5 }}></i> {file.name}
+                            </div>
+                            <button onClick={(e) => deleteFileFromFolder('trimmedLogsFolder', file.name, e)} style={{ background: 'transparent', border: 'none', color: '#ef4444', cursor: 'pointer', fontSize: '11px', padding: '2px' }} className="delete-btn" title="Delete">
+                              <i className="fas fa-trash-alt"></i>
+                            </button>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* ── Reflections ── */}
+                <div>
+                  <div style={{ display: 'flex', alignItems: 'center', marginBottom: '2px' }}>
+                    <div onClick={() => setIsReflectionsCollapsed(!isReflectionsCollapsed)} style={{ display: 'flex', alignItems: 'center', gap: '5px', flexGrow: 1, cursor: 'pointer', padding: '3px 0', userSelect: 'none' }}>
+                      <i className={`fas ${isReflectionsCollapsed ? 'fa-chevron-right' : 'fa-chevron-down'}`} style={{ fontSize: '9px', width: '10px', color: 'var(--text-muted)' }}></i>
+                      <i className={`fas ${isReflectionsCollapsed ? 'fa-folder' : 'fa-folder-open'}`} style={{ fontSize: '12px', color: 'var(--text-main)', opacity: 0.85 }}></i>
+                      <span style={{ fontSize: '11px', fontWeight: '600', color: 'var(--text-white)', opacity: 0.85, letterSpacing: '0.04em', textTransform: 'uppercase' }}>Reflections</span>
+                      <span style={{ fontSize: '10px', color: 'var(--text-muted)', opacity: 0.7 }}>({reflectionFiles.length})</span>
+                    </div>
+                    <div style={{ display: 'flex', gap: '2px', alignItems: 'center', opacity: 0, transition: 'opacity 0.15s' }} className="folder-actions">
+                      <button onClick={(e) => { e.stopPropagation(); createNewFileInFolder('reflectionsFolder'); }} style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '11px', padding: '2px 4px', borderRadius: '3px' }} title="New file">
+                        <i className="fas fa-plus"></i>
+                      </button>
+                      <button onClick={(e) => deleteAllFilesInFolder('reflectionsFolder', reflectionFiles, e)} style={{ background: 'transparent', border: 'none', color: '#ef4444', cursor: 'pointer', fontSize: '11px', padding: '2px 4px', borderRadius: '3px', opacity: 0.7 }} title="Delete all files">
+                        <i className="fas fa-trash"></i>
+                      </button>
+                    </div>
+                  </div>
+                  {!isReflectionsCollapsed && (
+                    <div style={{ display: 'flex', flexDirection: 'column', paddingLeft: '16px' }}>
+                      {reflectionFiles.length === 0 ? (
+                        <span style={{ fontSize: '11px', color: 'var(--text-muted)', opacity: 0.5, padding: '2px 4px' }}>Empty</span>
+                      ) : (
+                        reflectionFiles.map(file => (
+                          <div key={file.name} onClick={() => openFile('reflectionsFolder', file.name)} style={{ fontSize: '12px', cursor: 'pointer', padding: '2px 6px', borderRadius: '3px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }} className="file-item-hover">
+                            <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'flex', alignItems: 'center', gap: '5px', color: 'var(--text-main)' }}>
+                              <i className="far fa-file-alt" style={{ fontSize: '11px', opacity: 0.5 }}></i> {file.name}
+                            </div>
+                            <button onClick={(e) => deleteFileFromFolder('reflectionsFolder', file.name, e)} style={{ background: 'transparent', border: 'none', color: '#ef4444', cursor: 'pointer', fontSize: '11px', padding: '2px' }} className="delete-btn" title="Delete">
+                              <i className="fas fa-trash-alt"></i>
+                            </button>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* ── Daily To-dos ── */}
+                <div>
+                  <div style={{ display: 'flex', alignItems: 'center', marginBottom: '2px' }}>
+                    <div onClick={() => setIsTodosCollapsed(!isTodosCollapsed)} style={{ display: 'flex', alignItems: 'center', gap: '5px', flexGrow: 1, cursor: 'pointer', padding: '3px 0', userSelect: 'none' }}>
+                      <i className={`fas ${isTodosCollapsed ? 'fa-chevron-right' : 'fa-chevron-down'}`} style={{ fontSize: '9px', width: '10px', color: 'var(--text-muted)' }}></i>
+                      <i className={`fas ${isTodosCollapsed ? 'fa-folder' : 'fa-folder-open'}`} style={{ fontSize: '12px', color: 'var(--text-main)', opacity: 0.85 }}></i>
+                      <span style={{ fontSize: '11px', fontWeight: '600', color: 'var(--text-white)', opacity: 0.85, letterSpacing: '0.04em', textTransform: 'uppercase' }}>Daily To-dos</span>
+                      <span style={{ fontSize: '10px', color: 'var(--text-muted)', opacity: 0.7 }}>({todoFiles.length})</span>
+                    </div>
+                    <div style={{ display: 'flex', gap: '2px', alignItems: 'center', opacity: 0, transition: 'opacity 0.15s' }} className="folder-actions">
+                      <button onClick={(e) => { e.stopPropagation(); createNewFileInFolder('todosFolder'); }} style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '11px', padding: '2px 4px', borderRadius: '3px' }} title="New file">
+                        <i className="fas fa-plus"></i>
+                      </button>
+                      <button onClick={(e) => { e.stopPropagation(); generateTodosFromLogs(); }} style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '11px', padding: '2px 4px', borderRadius: '3px' }} title="Generate Todos from Logs">
+                        <i className="fas fa-calendar-plus"></i>
+                      </button>
+                      <button onClick={(e) => deleteAllFilesInFolder('todosFolder', todoFiles, e)} style={{ background: 'transparent', border: 'none', color: '#ef4444', cursor: 'pointer', fontSize: '11px', padding: '2px 4px', borderRadius: '3px', opacity: 0.7 }} title="Delete all files">
+                        <i className="fas fa-trash"></i>
+                      </button>
+                    </div>
+                  </div>
+                  {!isTodosCollapsed && (
+                    <div style={{ display: 'flex', flexDirection: 'column', paddingLeft: '16px' }}>
+                      {todoFiles.length === 0 ? (
+                        <span style={{ fontSize: '11px', color: 'var(--text-muted)', opacity: 0.5, padding: '2px 4px' }}>Empty</span>
+                      ) : (
+                        todoFiles.map(file => (
+                          <div key={file.name} onClick={() => openFile('todosFolder', file.name)} style={{ fontSize: '12px', cursor: 'pointer', padding: '2px 6px', borderRadius: '3px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }} className="file-item-hover">
+                            <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'flex', alignItems: 'center', gap: '5px', color: 'var(--text-main)' }}>
+                              <i className="far fa-file-alt" style={{ fontSize: '11px', opacity: 0.5 }}></i> {file.name}
+                            </div>
+                            <button onClick={(e) => deleteFileFromFolder('todosFolder', file.name, e)} style={{ background: 'transparent', border: 'none', color: '#ef4444', cursor: 'pointer', fontSize: '11px', padding: '2px' }} className="delete-btn" title="Delete">
+                              <i className="fas fa-trash-alt"></i>
+                            </button>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  )}
+                </div>
+
+              </div>
+            </>
+          )}
+
+          {/* Sidebar Tab 2: RAG AI Assistant */}
+          {activeSidebarTab === 'chat' && (
+            <div style={{ display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden' }}>
+              <div className="sidebar-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
+                <span>RAG AI Assistant</span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <select 
+                    value={chatMode} 
+                    onChange={(e) => setChatMode(e.target.value)}
+                    style={{
+                      backgroundColor: 'var(--bg-input)',
+                      border: '1px solid var(--border-color)',
+                      color: 'var(--text-white)',
+                      fontSize: '10px',
+                      borderRadius: '3px',
+                      padding: '2px 4px',
+                      outline: 'none'
+                    }}
+                  >
+                    <option value="full_file">Full File</option>
+                    <option value="semantic_search">Semantic</option>
+                  </select>
+                  {/* Context toggle */}
+                  <button
+                    onClick={() => setChatSendContext(v => !v)}
+                    title={chatSendContext ? 'Context ON: logs are being sent. Click to disable.' : 'Context OFF: no logs attached. Click to enable.'}
+                    style={{
+                      background: chatSendContext ? 'rgba(0,122,204,0.18)' : 'transparent',
+                      border: `1px solid ${chatSendContext ? '#007acc' : 'var(--border-color)'}`,
+                      color: chatSendContext ? '#60b0ff' : 'var(--text-muted)',
+                      cursor: 'pointer',
+                      fontSize: '10px',
+                      borderRadius: '3px',
+                      padding: '2px 5px',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '3px',
+                      whiteSpace: 'nowrap'
+                    }}
+                  >
+                    <i className={`fas ${chatSendContext ? 'fa-database' : 'fa-ban'}`}></i>
+                    {chatSendContext ? 'Ctx' : 'No Ctx'}
+                  </button>
+                  {/* Db Config context toggle */}
+                  <button
+                    onClick={() => setChatSendDbContext(v => !v)}
+                    title={chatSendDbContext ? 'Db Context ON: report config is being sent. Click to disable.' : 'Db Context OFF: no config attached. Click to enable.'}
+                    style={{
+                      background: chatSendDbContext ? 'rgba(168,85,247,0.18)' : 'transparent',
+                      border: `1px solid ${chatSendDbContext ? '#a855f7' : 'var(--border-color)'}`,
+                      color: chatSendDbContext ? '#c084fc' : 'var(--text-muted)',
+                      cursor: 'pointer',
+                      fontSize: '10px',
+                      borderRadius: '3px',
+                      padding: '2px 5px',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '3px',
+                      whiteSpace: 'nowrap'
+                    }}
+                  >
+                    <i className={`fas ${chatSendDbContext ? 'fa-columns' : 'fa-ban'}`}></i>
+                    {chatSendDbContext ? 'Db Ctx' : 'No Db Ctx'}
+                  </button>
+                  <button 
+                    onClick={startNewChat}
+                    style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '11px', padding: '2px' }}
+                    title="Start New Chat"
+                  >
+                    <i className="fas fa-plus"></i>
+                  </button>
+                  <button 
+                    onClick={deleteChat}
+                    style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '11px', padding: '2px' }}
+                    title="Delete Chat"
+                  >
+                    <i className="fas fa-trash-alt"></i>
+                  </button>
+                  <button 
+                    onClick={() => setIsSidebarFullscreen(!isSidebarFullscreen)}
+                    style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '11px', padding: '2px' }}
+                    title={isSidebarFullscreen ? "Exit Fullscreen" : "Fullscreen"}
+                  >
+                    <i className={`fas ${isSidebarFullscreen ? 'fa-compress-alt' : 'fa-expand-alt'}`}></i>
+                  </button>
+                </div>
+              </div>
+
+              {/* Chat Messages */}
+              <div style={{ flex: 1, overflowY: 'auto', padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                {chatMessages.map((msg, index) => (
+                  <div 
+                    key={index}
+                    style={{
+                      alignSelf: msg.role === 'user' ? 'flex-end' : 'flex-start',
+                      maxWidth: '85%',
+                      backgroundColor: msg.role === 'user' ? 'var(--accent-color)' : 'var(--bg-input)',
+                      color: '#ffffff',
+                      borderRadius: '8px',
+                      padding: '10px 12px',
+                      fontSize: '12.5px',
+                      lineHeight: '1.5',
+                      boxShadow: '0 2px 4px rgba(0,0,0,0.1)'
+                    }}
+                  >
+                    {parseMarkdownToReact(msg.text)}
+                  </div>
+                ))}
+                {isChatLoading && (
+                  <div style={{ alignSelf: 'flex-start', backgroundColor: 'var(--bg-input)', color: 'var(--text-muted)', borderRadius: '8px', padding: '10px 12px', fontSize: '12.5px' }}>
+                    <i className="fas fa-spinner fa-spin" style={{ marginRight: '6px' }}></i> AI is thinking...
+                  </div>
+                )}
+                <div ref={messagesEndRef} />
+              </div>
+
+              {/* Chat Input */}
+              <form onSubmit={handleChatSubmit} style={{ padding: '12px', borderTop: '1px solid var(--border-color)', display: 'flex', gap: '6px', backgroundColor: 'var(--bg-sidebar)', alignItems: 'flex-end' }}>
+                <textarea 
+                  ref={textareaRef}
+                  value={chatInput}
+                  onChange={(e) => setChatInput(e.target.value)}
+                  onKeyDown={handleKeyDown}
+                  placeholder="Ask AI... (Enter to send, Shift+Enter for newline)"
+                  rows={1}
+                  style={{
+                    flex: 1,
+                    backgroundColor: 'var(--bg-input)',
+                    border: '1px solid var(--border-color)',
+                    color: '#ffffff',
+                    padding: '8px 10px',
+                    borderRadius: '4px',
+                    fontSize: '12.5px',
+                    outline: 'none',
+                    resize: 'none',
+                    maxHeight: '200px',
+                    minHeight: '34px',
+                    lineHeight: '1.4',
+                    fontFamily: 'inherit'
+                  }}
+                />
+                <button 
+                  type="submit" 
+                  disabled={isChatLoading}
+                  style={{
+                    backgroundColor: 'var(--accent-color)',
+                    color: '#ffffff',
+                    border: 'none',
+                    borderRadius: '4px',
+                    width: '32px',
+                    height: '34px',
+                    cursor: 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    flexShrink: 0
+                  }}
+                >
+                  <i className="fas fa-paper-plane"></i>
+                </button>
+              </form>
+            </div>
+          )}
+
+          {/* Sidebar Tab 3: Reflection Notebook */}
+          {activeSidebarTab === 'notebook' && (
+            <div style={{ display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden', padding: '12px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
+                <span style={{ fontSize: '11px', fontWeight: '600', textTransform: 'uppercase', letterSpacing: '0.8px', color: 'var(--text-muted)' }}>Reflection Notebook</span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <button onClick={handleCreateNewNote} style={{ backgroundColor: 'var(--accent-color)', color: '#ffffff', border: 'none', borderRadius: '4px', fontSize: '11px', padding: '4px 8px', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                    <i className="fas fa-plus"></i> New Note
+                  </button>
+                  <button 
+                    onClick={() => setIsSidebarFullscreen(!isSidebarFullscreen)}
+                    style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '11px', padding: '2px' }}
+                    title={isSidebarFullscreen ? "Exit Fullscreen" : "Fullscreen"}
+                  >
+                    <i className={`fas ${isSidebarFullscreen ? 'fa-compress-alt' : 'fa-expand-alt'}`}></i>
+                  </button>
+                </div>
+              </div>
+
+              {/* Saved Notes selector */}
+              {reflectionFiles.length > 0 && (
+                <div style={{ marginBottom: '12px' }}>
+                  <select 
+                    onChange={(e) => {
+                      if (e.target.value) loadNoteForEditing(e.target.value);
+                    }}
+                    value={noteFileName}
+                    style={{
+                      width: '100%',
+                      backgroundColor: 'var(--bg-input)',
+                      border: '1px solid var(--border-color)',
+                      color: 'var(--text-white)',
+                      padding: '6px 10px',
+                      borderRadius: '4px',
+                      fontSize: '12px',
+                      outline: 'none'
+                    }}
+                  >
+                    <option value="">-- Open Existing Note --</option>
+                    {reflectionFiles.map(f => (
+                      <option key={f.name} value={f.name}>{f.name}</option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {/* Note Editor */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', flex: 1 }}>
+                <input 
+                  type="text" 
+                  value={noteFileName}
+                  onChange={(e) => setNoteFileName(e.target.value)}
+                  placeholder="Note Filename (e.g. weekly_reflection_06)"
+                  style={{
+                    backgroundColor: 'var(--bg-input)',
+                    border: '1px solid var(--border-color)',
+                    color: 'var(--text-white)',
+                    padding: '8px',
+                    borderRadius: '4px',
+                    fontSize: '12px',
+                    outline: 'none'
+                  }}
+                />
+                <textarea 
+                  value={noteContent}
+                  onChange={(e) => setNoteContent(e.target.value)}
+                  placeholder="Type your notes or summaries..."
+                  style={{
+                    flex: 1,
+                    backgroundColor: 'var(--bg-input)',
+                    border: '1px solid var(--border-color)',
+                    color: 'var(--text-white)',
+                    padding: '10px',
+                    borderRadius: '4px',
+                    fontSize: '12.5px',
+                    fontFamily: 'var(--font-mono)',
+                    resize: 'none',
+                    outline: 'none'
+                  }}
+                />
+                <button onClick={saveReflectionNote} className="settings-btn" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px' }}>
+                  <i className="fas fa-save"></i> Save Reflection
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Sidebar Tab 4: App Configuration */}
+          {activeSidebarTab === 'settings' && (
+            <div style={{ padding: '12px 16px', display: 'flex', flexDirection: 'column', gap: '14px', height: '100%', overflowY: 'auto' }}>
+              <span style={{ fontSize: '11px', fontWeight: '600', textTransform: 'uppercase', letterSpacing: '0.8px', color: 'var(--text-muted)', marginBottom: '4px' }}>App Settings</span>
+              
+              <div className="settings-group">
+                <span className="settings-label">Raw Logs Folder</span>
+                <input type="text" className="settings-input" value={settings.rawLogsFolder} onChange={(e) => setSettings({...settings, rawLogsFolder: e.target.value})} />
+              </div>
+
+              <div className="settings-group">
+                <span className="settings-label">Trimmed Logs Folder</span>
+                <input type="text" className="settings-input" value={settings.trimmedLogsFolder} onChange={(e) => setSettings({...settings, trimmedLogsFolder: e.target.value})} />
+              </div>
+
+              <div className="settings-group">
+                <span className="settings-label">Reflections Folder</span>
+                <input type="text" className="settings-input" value={settings.reflectionsFolder} onChange={(e) => setSettings({...settings, reflectionsFolder: e.target.value})} />
+              </div>
+
+              <div className="settings-group">
+                <span className="settings-label">To-dos Folder</span>
+                <input type="text" className="settings-input" value={settings.todosFolder} onChange={(e) => setSettings({...settings, todosFolder: e.target.value})} />
+              </div>
+
+              <div className="settings-group">
+                <span className="settings-label">AI Provider</span>
+                <select className="settings-input" value={settings.aiProvider} onChange={(e) => setSettings({...settings, aiProvider: e.target.value})}>
+                  <option value="Gemini">Google Gemini</option>
+                  <option value="OpenAI">OpenAI</option>
+                  <option value="Ollama">Ollama (Local)</option>
+                  <option value="Sarvam AI">Sarvam AI</option>
+                </select>
+              </div>
+
+               {settings.aiProvider === 'Gemini' && (
+                <>
+                  <div className="settings-group">
+                    <span className="settings-label">Gemini API Key</span>
+                    <input type="password" className="settings-input" placeholder="AI Studio Key" value={settings.geminiApiKey} onChange={(e) => setSettings({...settings, geminiApiKey: e.target.value})} />
+                  </div>
+                  <div className="settings-group">
+                    <span className="settings-label">Gemini Model</span>
+                    <select className="settings-input" value={settings.geminiModel} onChange={(e) => setSettings({...settings, geminiModel: e.target.value})}>
+                      <option value="gemini-2.5-flash">Gemini 2.5 Flash (Default)</option>
+                      <option value="gemini-3.5-flash">Gemini 3.5 Flash (Medium)</option>
+                      <option value="gemini-2.0-flash">Gemini 2.0 Flash</option>
+                      <option value="gemini-flash-latest">Gemini Flash (Latest)</option>
+                    </select>
+                  </div>
+                </>
+              )}
+
+              {settings.aiProvider === 'OpenAI' && (
+                <>
+                  <div className="settings-group">
+                    <span className="settings-label">OpenAI API Key</span>
+                    <input type="password" className="settings-input" placeholder="sk-..." value={settings.openaiApiKey} onChange={(e) => setSettings({...settings, openaiApiKey: e.target.value})} />
+                  </div>
+                  <div className="settings-group">
+                    <span className="settings-label">Model</span>
+                    <input type="text" className="settings-input" value={settings.openaiModel} onChange={(e) => setSettings({...settings, openaiModel: e.target.value})} />
+                  </div>
+                </>
+              )}
+
+              {settings.aiProvider === 'Ollama' && (
+                <>
+                  <div className="settings-group">
+                    <span className="settings-label">Ollama URL</span>
+                    <input type="text" className="settings-input" value={settings.ollamaUrl} onChange={(e) => setSettings({...settings, ollamaUrl: e.target.value})} />
+                  </div>
+                  <div className="settings-group">
+                    <span className="settings-label">Ollama Model</span>
+                    <input type="text" className="settings-input" value={settings.ollamaModel} onChange={(e) => setSettings({...settings, ollamaModel: e.target.value})} />
+                  </div>
+                </>
+              )}
+
+              {settings.aiProvider === 'Sarvam AI' && (
+                <>
+                  <div className="settings-group">
+                    <span className="settings-label">Sarvam API Key</span>
+                    <input type="password" className="settings-input" value={settings.sarvamApiKey} onChange={(e) => setSettings({...settings, sarvamApiKey: e.target.value})} />
+                  </div>
+                  <div className="settings-group">
+                    <span className="settings-label">Sarvam URL</span>
+                    <input type="text" className="settings-input" value={settings.sarvamUrl} onChange={(e) => setSettings({...settings, sarvamUrl: e.target.value})} />
+                  </div>
+                </>
+              )}
+
+              <button className="settings-btn" onClick={() => saveSettings(settings)}>Save Config</button>
+            </div>
+          )}
+
+        </div>
+
+        {/* Vertical Resizer Handle */}
+        {!isSidebarCollapsed && !isSidebarFullscreen && (
+          <div 
+            onMouseDown={(e) => {
+              e.preventDefault();
+              const startX = e.clientX;
+              const startWidth = sidebarWidth;
+              const doDrag = (moveEvent) => {
+                const newWidth = Math.max(180, Math.min(800, startWidth + (moveEvent.clientX - startX)));
+                setSidebarWidth(newWidth);
+              };
+              const stopDrag = () => {
+                document.removeEventListener('mousemove', doDrag);
+                document.removeEventListener('mouseup', stopDrag);
+              };
+              document.addEventListener('mousemove', doDrag);
+              document.addEventListener('mouseup', stopDrag);
+            }}
+            style={{
+              width: '4px',
+              cursor: 'col-resize',
+              backgroundColor: 'transparent',
+              borderRight: '1px solid var(--border-color)',
+              height: '100%',
+              zIndex: 10,
+              flexShrink: 0,
+              transition: 'background-color 0.2s'
+            }}
+            onMouseEnter={(e) => e.target.style.backgroundColor = 'var(--accent-color)'}
+            onMouseLeave={(e) => e.target.style.backgroundColor = 'transparent'}
+          />
+        )}
+
+        {/* Center Main Editor Viewport */}
+        <div className="editor-container" style={{ display: (isSidebarFullscreen && !isSidebarCollapsed) ? 'none' : 'flex' }}>
+          
+          {/* Editor Tabs bar */}
+          <div className="tab-bar">
+            {openTabs.map(tabId => {
+              let tabName = '';
+              let icon = '';
+
+              if (tabId === 'dashboard') {
+                tabName = 'Dashboard';
+                icon = 'fa-chart-bar';
+              } else if (tabId === 'multi-log') {
+                tabName = 'Multi-Log Viewer';
+                icon = 'fa-columns';
+              } else {
+                const parts = tabId.split(':');
+                tabName = parts[1];
+                icon = 'fa-file-alt';
+              }
+
+              return (
+                <div 
+                  key={tabId} 
+                  className={`tab ${activeTab === tabId ? 'active' : ''}`}
+                  onClick={() => {
+                    setActiveTab(tabId);
+                    if (tabId.includes(':')) {
+                      const parts = tabId.split(':');
+                      openFile(parts[0], parts[1]);
+                    }
+                  }}
+                >
+                  <i className={`fas ${icon}`} style={{ fontSize: '11px' }}></i>
+                  <span>{tabName}</span>
+                  {tabId !== 'dashboard' && tabId !== 'multi-log' && (
+                    <span className="tab-close" onClick={(e) => closeTab(tabId, e)}>
+                      <i className="fas fa-times"></i>
+                    </span>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Active Tab viewport */}
+          <div className="editor-pane">
+            
+            {/* TAB: Dashboard Analytics */}
+            {activeTab === 'dashboard' && (
+              <div style={{ maxWidth: '1000px', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '24px' }}>
+                
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <div>
+                    <h2 style={{ color: 'var(--text-white)', fontSize: '22px', fontWeight: '600' }}>Weekly Review Insights</h2>
+                    <p style={{ color: 'var(--text-muted)', fontSize: '13px' }}>Productivity summaries and habits gathered from local logs</p>
+                  </div>
+                  <div style={{ display: 'flex', gap: '8px' }}>
+                    <button 
+                      onClick={() => setShowDashboardConfig(!showDashboardConfig)} 
+                      className="settings-btn" 
+                      style={{ padding: '6px 12px', fontSize: '12px', display: 'flex', alignItems: 'center', gap: '6px', backgroundColor: showDashboardConfig ? 'var(--accent-color)' : 'rgba(255,255,255,0.05)', color: '#ffffff' }}
+                    >
+                      <i className="fas fa-cog"></i> Configure Dashboard
+                    </button>
+                    <button 
+                      onClick={runAIAnalysis} 
+                      className="settings-btn" 
+                      style={{ padding: '6px 12px', fontSize: '12px', display: 'flex', alignItems: 'center', gap: '6px', backgroundColor: 'var(--accent-color)', color: '#ffffff' }}
+                    >
+                      <i className="fas fa-magic"></i> AI Re-analyze Logs
+                    </button>
+                    <button onClick={runTrimmer} className="settings-btn" style={{ padding: '6px 12px', fontSize: '12px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <i className="fas fa-sync-alt"></i> Parse & Refresh Logs
+                    </button>
+                  </div>
+                </div>
+
+                {/* Dashboard Settings toggles */}
+                {showDashboardConfig && (
+                  <div style={{ 
+                    backgroundColor: 'var(--card-bg)', 
+                    border: '1px solid var(--border-color)', 
+                    borderRadius: '8px', 
+                    padding: '16px', 
+                    display: 'flex', 
+                    flexDirection: 'column',
+                    gap: '12px',
+                    boxShadow: '0 4px 12px rgba(0,0,0,0.15)'
+                  }}>
+                    <div style={{ fontSize: '12px', fontWeight: 'bold', color: 'var(--text-white)', borderBottom: '1px solid var(--border-color)', paddingBottom: '6px' }}>
+                      Dashboard Widgets Visibility
+                    </div>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '16px' }}>
+                      {reportWidgets.map(widget => (
+                        <label 
+                          key={widget.id} 
+                          style={{ 
+                            display: 'flex', 
+                            alignItems: 'center', 
+                            gap: '8px', 
+                            fontSize: '12.5px', 
+                            color: 'var(--text-main)', 
+                            cursor: 'pointer',
+                            userSelect: 'none'
+                          }}
+                        >
+                          <input 
+                            type="checkbox" 
+                            checked={widget.visible} 
+                            onChange={(e) => {
+                              const updated = reportWidgets.map(w => w.id === widget.id ? { ...w, visible: e.target.checked } : w);
+                              saveReportWidgets(updated);
+                            }}
+                            style={{ accentColor: 'var(--accent-color)', cursor: 'pointer' }}
+                          />
+                          {widget.name}
+                        </label>
+                      ))}
+                    </div>
+
+                    <div style={{ fontSize: '12px', fontWeight: 'bold', color: 'var(--text-white)', borderBottom: '1px solid var(--border-color)', paddingBottom: '6px', marginTop: '12px' }}>
+                      Edit Tracked Habits
+                    </div>
+                    <form 
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const formData = new FormData(e.target);
+                        const name = formData.get('habitName')?.trim();
+                        const icon = formData.get('habitIcon')?.trim() || '⭐';
+                        const keywordsRaw = formData.get('habitKeywords')?.trim();
+                        if (!name) return;
+                        
+                        const key = name.toLowerCase().replace(/[^a-z0-9]/g, '_');
+                        const keywords = keywordsRaw ? keywordsRaw.split(',').map(k => k.trim()).filter(Boolean) : [name.toLowerCase()];
+                        
+                        if (reportHabits.some(h => h.key === key)) {
+                          alert('A habit with this name already exists.');
+                          return;
+                        }
+
+                        const newHabit = { key, name, icon, keywords };
+                        const updatedHabits = [...reportHabits, newHabit];
+                        saveReportConfig(reportWidgets, updatedHabits);
+                        e.target.reset();
+                      }}
+                      style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'flex-end' }}
+                    >
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                        <span style={{ fontSize: '10px', color: 'var(--text-muted)' }}>Habit Name</span>
+                        <input name="habitName" required placeholder="e.g. Reading" style={{ backgroundColor: 'var(--bg-main)', border: '1px solid var(--border-color)', borderRadius: '4px', padding: '6px 8px', fontSize: '12px', color: 'var(--text-white)' }} />
+                      </div>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', width: '60px' }}>
+                        <span style={{ fontSize: '10px', color: 'var(--text-muted)' }}>Emoji</span>
+                        <input name="habitIcon" placeholder="📚" style={{ backgroundColor: 'var(--bg-main)', border: '1px solid var(--border-color)', borderRadius: '4px', padding: '6px 8px', fontSize: '12px', color: 'var(--text-white)', textAlign: 'center' }} />
+                      </div>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', flex: 1, minWidth: '150px' }}>
+                        <span style={{ fontSize: '10px', color: 'var(--text-muted)' }}>Keywords (comma separated)</span>
+                        <input name="habitKeywords" placeholder="e.g. read, book, kindle" style={{ backgroundColor: 'var(--bg-main)', border: '1px solid var(--border-color)', borderRadius: '4px', padding: '6px 8px', fontSize: '12px', color: 'var(--text-white)' }} />
+                      </div>
+                      <button type="submit" className="settings-btn" style={{ padding: '6px 12px', fontSize: '12px', height: '31px' }}>
+                        <i className="fas fa-plus"></i> Add Habit
+                      </button>
+                    </form>
+
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginTop: '6px' }}>
+                      {reportHabits.map(habit => (
+                        <div key={habit.key} style={{ display: 'flex', alignItems: 'center', gap: '6px', backgroundColor: 'var(--bg-main)', border: '1px solid var(--border-color)', borderRadius: '4px', padding: '4px 8px', fontSize: '12px' }}>
+                          <span>{habit.icon} {habit.name}</span>
+                          <button 
+                            type="button"
+                            onClick={() => {
+                              const updatedHabits = reportHabits.filter(h => h.key !== habit.key);
+                              saveReportConfig(reportWidgets, updatedHabits);
+                            }}
+                            style={{ background: 'none', border: 'none', color: '#ef4444', cursor: 'pointer', padding: '2px', display: 'flex', alignItems: 'center' }}
+                            title="Delete Habit"
+                          >
+                            <i className="fas fa-times"></i>
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Grid layout for Dashboard Widgets */}
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '20px' }}>
+                  {reportWidgets.find(w => w.id === 'todoChart')?.visible && (
+                    <div style={{ backgroundColor: 'var(--card-bg)', border: '1px solid var(--border-color)', borderRadius: '10px', padding: '18px', display: 'flex', flexDirection: 'column', gap: '14px', boxShadow: '0 4px 10px rgba(0,0,0,0.1)' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                        <span style={{ fontSize: '13px', fontWeight: 'bold', color: 'var(--text-white)', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                          <i className="fas fa-tasks" style={{ color: '#10b981' }}></i> Daily Tasks Completion
+                        </span>
+                        
+                        {/* Navigation and View toggles */}
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                          {/* Chevron navigators */}
+                          {todosData.length > 0 && (
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                              <button
+                                onClick={() => {
+                                  const currentIndex = todosData.findIndex(d => d.date === selectedTodoDate);
+                                  if (currentIndex !== -1 && currentIndex < todosData.length - 1) {
+                                    setSelectedTodoDate(todosData[currentIndex + 1].date);
+                                  }
+                                }}
+                                disabled={todosData.findIndex(d => d.date === selectedTodoDate) >= todosData.length - 1}
+                                style={{
+                                  background: 'rgba(255,255,255,0.05)',
+                                  border: '1px solid var(--border-color)',
+                                  color: 'var(--text-white)',
+                                  padding: '2px 6px',
+                                  borderRadius: '4px',
+                                  cursor: 'pointer',
+                                  fontSize: '10px',
+                                  opacity: todosData.findIndex(d => d.date === selectedTodoDate) >= todosData.length - 1 ? 0.3 : 1
+                                }}
+                                title="Older todo (ArrowLeft)"
+                              >
+                                <i className="fas fa-chevron-left"></i>
+                              </button>
+                              <select 
+                                value={selectedTodoDate} 
+                                onChange={(e) => setSelectedTodoDate(e.target.value)}
+                                style={{ backgroundColor: 'var(--bg-input)', border: '1px solid var(--border-color)', color: 'var(--text-white)', fontSize: '11px', padding: '2px 4px', borderRadius: '4px', outline: 'none' }}
+                              >
+                                {todosData.map(d => (
+                                  <option key={d.date} value={d.date}>{d.date}</option>
+                                ))}
+                              </select>
+                              <button
+                                onClick={() => {
+                                  const currentIndex = todosData.findIndex(d => d.date === selectedTodoDate);
+                                  if (currentIndex > 0) {
+                                    setSelectedTodoDate(todosData[currentIndex - 1].date);
+                                  }
+                                }}
+                                disabled={todosData.findIndex(d => d.date === selectedTodoDate) <= 0}
+                                style={{
+                                  background: 'rgba(255,255,255,0.05)',
+                                  border: '1px solid var(--border-color)',
+                                  color: 'var(--text-white)',
+                                  padding: '2px 6px',
+                                  borderRadius: '4px',
+                                  cursor: 'pointer',
+                                  fontSize: '10px',
+                                  opacity: todosData.findIndex(d => d.date === selectedTodoDate) <= 0 ? 0.3 : 1
+                                }}
+                                title="Newer todo (ArrowRight)"
+                              >
+                                <i className="fas fa-chevron-right"></i>
+                              </button>
+                            </div>
+                          )}
+
+                          {/* View Toggles (List vs Chart) */}
+                          <div style={{ display: 'flex', gap: '2px', border: '1px solid var(--border-color)', borderRadius: '4px', overflow: 'hidden' }}>
+                            <button
+                              onClick={() => setTodoWidgetView('list')}
+                              style={{
+                                background: todoWidgetView === 'list' ? 'var(--accent-color)' : 'rgba(255,255,255,0.02)',
+                                border: 'none',
+                                color: todoWidgetView === 'list' ? '#ffffff' : 'var(--text-muted)',
+                                padding: '3px 6px',
+                                cursor: 'pointer',
+                                fontSize: '10px'
+                              }}
+                              title="Checklist View"
+                            >
+                              <i className="fas fa-list-ul"></i>
+                            </button>
+                            <button
+                              onClick={() => setTodoWidgetView('chart')}
+                              style={{
+                                background: todoWidgetView === 'chart' ? 'var(--accent-color)' : 'rgba(255,255,255,0.02)',
+                                border: 'none',
+                                color: todoWidgetView === 'chart' ? '#ffffff' : 'var(--text-muted)',
+                                padding: '3px 6px',
+                                cursor: 'pointer',
+                                fontSize: '10px'
+                              }}
+                              title="7-Day Completion Rate Chart"
+                            >
+                              <i className="fas fa-chart-bar"></i>
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Display content based on view selection */}
+                      {todoWidgetView === 'chart' ? (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', height: '100%' }}>
+                          <div style={{ flex: 1, height: '160px', display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', gap: '10px', padding: '12px 8px 4px 8px', backgroundColor: 'var(--bg-main)', borderRadius: '6px', border: '1px solid var(--border-color)' }}>
+                            {todosData.slice(0, 7).reverse().map(d => {
+                              const percent = d.stats.percent;
+                              const barHeightPercent = Math.max(5, percent);
+                              return (
+                                <div key={d.date} style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', height: '100%', justifyContent: 'flex-end', position: 'relative' }} title={`${d.date}: ${percent}% completed (${d.stats.completed}/${d.stats.total} tasks)`}>
+                                  <div style={{ fontSize: '9px', color: percent === 100 ? '#10b981' : 'var(--text-white)', marginBottom: '4px', fontWeight: 'bold' }}>
+                                    {percent}%
+                                  </div>
+                                  <div 
+                                    style={{ 
+                                      width: '100%', 
+                                      height: `${barHeightPercent}%`, 
+                                      backgroundColor: percent === 100 ? '#10b981' : 'var(--accent-color, #3b82f6)', 
+                                      borderRadius: '4px 4px 0 0', 
+                                      minHeight: '2px', 
+                                      transition: 'height 0.3s ease',
+                                      boxShadow: '0 2px 4px rgba(0,0,0,0.2)'
+                                    }}
+                                  ></div>
+                                  <div style={{ fontSize: '9px', color: 'var(--text-muted)', marginTop: '6px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', width: '100%', textAlign: 'center', fontWeight: 'bold' }}>
+                                    {d.date.substring(5)}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                          <div style={{ fontSize: '11px', color: 'var(--text-muted)', textAlign: 'center' }}>
+                            Last 7 days task completion rates
+                          </div>
+                        </div>
+                      ) : (
+                        (() => {
+                          const selectedDay = todosData.find(d => d.date === selectedTodoDate);
+                          if (!selectedDay) {
+                            return (
+                              <div style={{ textAlign: 'center', padding: '20px 0', color: 'var(--text-muted)' }}>
+                                <p style={{ fontSize: '12.5px' }}>No to-do list found.</p>
+                                <button 
+                                  onClick={() => createDailyTodoFile(new Date().toISOString().split('T')[0])} 
+                                  style={{ marginTop: '10px', backgroundColor: '#10b981', border: 'none', borderRadius: '4px', color: '#ffffff', padding: '6px 12px', fontSize: '11px', cursor: 'pointer' }}
+                                >
+                                  <i className="fas fa-plus"></i> Create Today's To-do
+                                </button>
+                              </div>
+                            );
+                          }
+
+                          return (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                              {/* SVG gauge progress indicator */}
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '16px', backgroundColor: 'var(--bg-main)', padding: '10px', borderRadius: '6px', border: '1px solid var(--border-color)' }}>
+                                <svg width="40" height="40" viewBox="0 0 36 36" style={{ transform: 'rotate(-90deg)' }}>
+                                  <path stroke="var(--border-color)" strokeWidth="3" fill="none" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" />
+                                  <path stroke="#10b981" strokeWidth="3" strokeDasharray={`${selectedDay.stats.percent}, 100`} fill="none" strokeLinecap="round" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" />
+                                </svg>
+                                <div>
+                                  <div style={{ fontSize: '13px', fontWeight: 'bold', color: '#ffffff' }}>{selectedDay.stats.percent}% Done</div>
+                                  <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>{selectedDay.stats.completed} of {selectedDay.stats.total} tasks completed</div>
+                                </div>
+                              </div>
+
+                              {/* Checklist entries */}
+                              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', maxHeight: '180px', overflowY: 'auto', paddingRight: '4px' }}>
+                                {selectedDay.tasks.map((task) => (
+                                  <div 
+                                    key={task.index} 
+                                    onClick={() => toggleTodoTask(selectedDay.fileName, task.index, task.completed)}
+                                    style={{
+                                      display: 'flex',
+                                      alignItems: 'center',
+                                      gap: '8px',
+                                      padding: '6px 8px',
+                                      borderRadius: '4px',
+                                      backgroundColor: 'var(--bg-input)',
+                                      cursor: 'pointer',
+                                      fontSize: '12px',
+                                      textDecoration: task.completed ? 'line-through' : 'none',
+                                      color: task.completed ? 'var(--text-muted)' : 'var(--text-white)',
+                                      borderLeft: `2.5px solid ${task.completed ? '#10b981' : '#f59e0b'}`
+                                    }}
+                                    className="file-item-hover"
+                                  >
+                                    <i className={`far ${task.completed ? 'fa-check-circle' : 'fa-circle'}`} style={{ color: task.completed ? '#10b981' : 'var(--text-muted)', fontSize: '13px' }}></i>
+                                    <span>{task.text}</span>
+                                  </div>
+                                ))}
+                              </div>
+
+                              {/* Add Task Quick Box */}
+                              <div style={{ display: 'flex', gap: '6px', marginTop: '4px' }}>
+                                <input 
+                                  type="text"
+                                  placeholder="Add custom task..."
+                                  value={newTodoText}
+                                  onChange={(e) => setNewTodoText(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') addTodoTaskDirectly(selectedDay.fileName, newTodoText);
+                                  }}
+                                  style={{ flex: 1, backgroundColor: 'var(--bg-input)', border: '1px solid var(--border-color)', color: '#ffffff', fontSize: '11.5px', padding: '6px 8px', borderRadius: '4px', outline: 'none' }}
+                                />
+                                <button onClick={() => addTodoTaskDirectly(selectedDay.fileName, newTodoText)} style={{ backgroundColor: '#10b981', border: 'none', borderRadius: '4px', color: '#ffffff', width: '28px', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                                  <i className="fas fa-plus"></i>
+                                </button>
+                              </div>
+
+                            </div>
+                          );
+                        })()
+                      )}
+                    </div>
+                  )}
+
+                  {/* WIDGET: Focus Areas */}
+                  {reportWidgets.find(w => w.id === 'focusAreas')?.visible && (() => {
+                    const recentLogs = reportInsights.slice(0, 7);
+                    const sums = { math: 0, ml: 0, programming: 0, writing: 0 };
+                    recentLogs.forEach(d => {
+                      if (d.focusAreas) {
+                        sums.math += d.focusAreas.math || 0;
+                        sums.ml += d.focusAreas.ml || 0;
+                        sums.programming += d.focusAreas.programming || 0;
+                        sums.writing += d.focusAreas.writing || 0;
+                      }
+                    });
+                    const maxVal = Math.max(sums.math, sums.ml, sums.programming, sums.writing, 5);
+                    
+                    return (
+                      <div style={{ backgroundColor: 'var(--card-bg)', border: '1px solid var(--border-color)', borderRadius: '10px', padding: '18px', display: 'flex', flexDirection: 'column', gap: '14px', boxShadow: '0 4px 10px rgba(0,0,0,0.1)' }}>
+                        <span style={{ fontSize: '13px', fontWeight: 'bold', color: 'var(--text-white)', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                          <i className="fas fa-bullseye" style={{ color: '#a855f7' }}></i> Study Focus Areas (Last 7 Days)
+                        </span>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                          {[
+                            { label: 'Math & Linear Algebra', value: sums.math, color: '#a855f7', icon: 'fa-square-root-alt' },
+                            { label: 'Data Science & ML', value: sums.ml, color: '#10b981', icon: 'fa-brain' },
+                            { label: 'Programming & Projects', value: sums.programming, color: '#007acc', icon: 'fa-code' },
+                            { label: 'Writing & Planning', value: sums.writing, color: '#eab308', icon: 'fa-edit' }
+                          ].map(area => {
+                            const pct = Math.max(5, (area.value / maxVal) * 100);
+                            return (
+                              <div key={area.label} style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', color: 'var(--text-main)' }}>
+                                  <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                    <i className={`fas ${area.icon}`} style={{ color: area.color, fontSize: '11px' }}></i>
+                                    {area.label}
+                                  </span>
+                                  <span style={{ fontWeight: 'bold', color: 'var(--text-white)' }}>{area.value} refs</span>
+                                </div>
+                                <div style={{ height: '8px', backgroundColor: 'var(--bg-main)', borderRadius: '4px', overflow: 'hidden', border: '1px solid var(--border-color)' }}>
+                                  <div style={{ width: `${pct}%`, height: '100%', backgroundColor: area.color, borderRadius: '4px', transition: 'width 0.5s' }}></div>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+                  {/* WIDGET: Habit Streak Tracker */}
+                  {reportWidgets.find(w => w.id === 'habitTracker')?.visible && (
+                    <div style={{ backgroundColor: 'var(--card-bg)', border: '1px solid var(--border-color)', borderRadius: '10px', padding: '18px', display: 'flex', flexDirection: 'column', gap: '14px', boxShadow: '0 4px 10px rgba(0,0,0,0.1)' }}>
+                      <span style={{ fontSize: '13px', fontWeight: 'bold', color: 'var(--text-white)', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        <i className="fas fa-fire" style={{ color: '#f97316' }}></i> Habit Streak Tracker (Last 7 Days)
+                      </span>
+                      {reportInsights.length === 0 ? (
+                        <div style={{ textAlign: 'center', padding: '40px 0', color: 'var(--text-muted)', fontSize: '12.5px' }}>
+                          No daily logs found. Trim logs to see metrics.
+                        </div>
+                      ) : (
+                        <div style={{ overflowX: 'auto', width: '100%', paddingBottom: '6px' }}>
+                          <div style={{ minWidth: `${60 + reportHabits.length * 80}px`, display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', borderBottom: '1px solid var(--border-color)', paddingBottom: '6px', fontSize: '10px', fontWeight: 'bold', color: 'var(--text-muted)' }}>
+                              <span style={{ width: '60px', flexShrink: 0 }}>Date</span>
+                              {reportHabits.map(habit => (
+                                <span key={habit.key} style={{ flex: 1, minWidth: '80px', textAlign: 'center', textOverflow: 'ellipsis', overflow: 'hidden', whiteSpace: 'nowrap' }} title={habit.name}>
+                                  {habit.icon} {habit.name}
+                                </span>
+                              ))}
+                            </div>
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', maxHeight: '180px', overflowY: 'auto' }}>
+                              {reportInsights.slice(0, 7).map(d => {
+                                const h = d.habits || {};
+                                return (
+                                  <div key={d.date} style={{ display: 'flex', alignItems: 'center', fontSize: '11px', padding: '4px 0', borderBottom: '1px dashed rgba(255,255,255,0.05)' }}>
+                                    <span style={{ width: '60px', color: 'var(--text-muted)', fontWeight: 'bold', flexShrink: 0 }}>{d.date.substring(5)}</span>
+                                    {reportHabits.map(habit => {
+                                      const done = !!h[habit.key];
+                                      return (
+                                        <span key={habit.key} style={{ flex: 1, minWidth: '80px', textAlign: 'center' }}>
+                                          <i 
+                                            className={done ? "fas fa-check-circle" : "far fa-circle"} 
+                                            style={{ color: done ? '#10b981' : 'rgba(255,255,255,0.1)', fontSize: '12px' }}
+                                          ></i>
+                                        </span>
+                                      );
+                                    })}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* WIDGET: Word Count Trend */}
+                  {reportWidgets.find(w => w.id === 'wordCount')?.visible && (
+                    <div style={{ backgroundColor: 'var(--card-bg)', border: '1px solid var(--border-color)', borderRadius: '10px', padding: '18px', display: 'flex', flexDirection: 'column', gap: '14px', boxShadow: '0 4px 10px rgba(0,0,0,0.1)' }}>
+                      <span style={{ fontSize: '13px', fontWeight: 'bold', color: 'var(--text-white)', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        <i className="fas fa-pen-nib" style={{ color: '#007acc' }}></i> Daily Reflection Lengths
+                      </span>
+                      {reportInsights.length === 0 ? (
+                        <div style={{ textAlign: 'center', padding: '40px 0', color: 'var(--text-muted)', fontSize: '12.5px' }}>
+                          No daily logs found. Trim logs to see metrics.
+                        </div>
+                      ) : (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', height: '100%' }}>
+                          
+                          {/* SVG Bar Chart */}
+                          <div style={{ flex: 1, height: '140px', display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', gap: '8px', padding: '10px 4px 4px 4px', backgroundColor: 'var(--bg-main)', borderRadius: '6px', border: '1px solid var(--border-color)' }}>
+                            {reportInsights.slice(0, 7).reverse().map(d => {
+                              const barHeightPercent = Math.max(10, Math.round((d.wordCount / maxWordCount) * 100));
+                              return (
+                                <div key={d.date} style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', height: '100%', justifyContent: 'flex-end', position: 'relative' }} title={`${d.date}: ${d.wordCount} words`}>
+                                  <div style={{ fontSize: '9px', color: 'var(--text-muted)', marginBottom: '4px' }}>{d.wordCount}</div>
+                                  <div style={{ width: '100%', height: `${barHeightPercent}%`, backgroundColor: 'var(--accent-color)', borderRadius: '3px 3px 0 0', minHeight: '4px', transition: 'height 0.3s ease' }}></div>
+                                  <div style={{ fontSize: '9px', color: 'var(--text-muted)', marginTop: '4px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', width: '100%', textAlign: 'center' }}>
+                                    {d.date.substring(5)}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                          
+                          <div style={{ fontSize: '11px', color: 'var(--text-muted)', textAlign: 'center' }}>
+                            Last 7 logs reflection sizes (word counts)
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* WIDGET: Time Allocation Stacked Bars */}
+                  {reportWidgets.find(w => w.id === 'timeAllocation')?.visible && (
+                    <div style={{ backgroundColor: 'var(--card-bg)', border: '1px solid var(--border-color)', borderRadius: '10px', padding: '18px', display: 'flex', flexDirection: 'column', gap: '14px', boxShadow: '0 4px 10px rgba(0,0,0,0.1)', gridColumn: 'span 2' }}>
+                      <span style={{ fontSize: '13px', fontWeight: 'bold', color: 'var(--text-white)', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        <i className="fas fa-chart-bar" style={{ color: '#3b82f6' }}></i> Daily Time Distribution (Work, Sleep, Distractions)
+                      </span>
+                      {reportInsights.length === 0 ? (
+                        <div style={{ textAlign: 'center', padding: '40px 0', color: 'var(--text-muted)', fontSize: '12.5px' }}>
+                          No daily logs found. Trim logs to see metrics.
+                        </div>
+                      ) : (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                            {reportInsights.slice(0, 7).reverse().map(d => {
+                              const alloc = d.timeAllocation || { work: 4, sleep: 7, distraction: 2, necessary: 3 };
+                              const total = alloc.work + alloc.sleep + alloc.distraction + alloc.necessary;
+                              const workPct = Math.max(0, Math.min(100, (alloc.work / total) * 100));
+                              const sleepPct = Math.max(0, Math.min(100, (alloc.sleep / total) * 100));
+                              const distPct = Math.max(0, Math.min(100, (alloc.distraction / total) * 100));
+                              const necPct = Math.max(0, Math.min(100, (alloc.necessary / total) * 100));
+                              
+                              return (
+                                <div key={d.date} style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                                  <span style={{ width: '50px', fontSize: '11px', color: 'var(--text-muted)', fontWeight: 'bold' }}>{d.date.substring(5)}</span>
+                                  <div style={{ flex: 1, height: '22px', display: 'flex', borderRadius: '4px', overflow: 'hidden', backgroundColor: '#2d2d30' }}>
+                                    {alloc.work > 0 && <div style={{ width: `${workPct}%`, backgroundColor: '#10b981', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#fff', fontSize: '9px', fontWeight: 'bold', overflow: 'hidden' }} title={`Work: ${alloc.work} hrs`}>{alloc.work >= 1.5 ? `${alloc.work}h` : ''}</div>}
+                                    {alloc.sleep > 0 && <div style={{ width: `${sleepPct}%`, backgroundColor: '#3b82f6', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#fff', fontSize: '9px', fontWeight: 'bold', overflow: 'hidden' }} title={`Sleep: ${alloc.sleep} hrs`}>{alloc.sleep >= 1.5 ? `${alloc.sleep}h` : ''}</div>}
+                                    {alloc.distraction > 0 && <div style={{ width: `${distPct}%`, backgroundColor: '#f59e0b', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#fff', fontSize: '9px', fontWeight: 'bold', overflow: 'hidden' }} title={`Distractions: ${alloc.distraction} hrs`}>{alloc.distraction >= 1.5 ? `${alloc.distraction}h` : ''}</div>}
+                                    {alloc.necessary > 0 && <div style={{ width: `${necPct}%`, backgroundColor: '#6b7280', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#fff', fontSize: '9px', fontWeight: 'bold', overflow: 'hidden' }} title={`Necessary: ${alloc.necessary} hrs`}>{alloc.necessary >= 1.5 ? `${alloc.necessary}h` : ''}</div>}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                          <div style={{ display: 'flex', gap: '16px', justifyContent: 'center', fontSize: '10.5px', color: 'var(--text-muted)', borderTop: '1px solid var(--border-color)', paddingTop: '8px', marginTop: '4px' }}>
+                            <span style={{ display: 'flex', alignItems: 'center', gap: '4px' }}><span style={{ width: '8px', height: '8px', backgroundColor: '#10b981', borderRadius: '2px' }}></span>Work/Study</span>
+                            <span style={{ display: 'flex', alignItems: 'center', gap: '4px' }}><span style={{ width: '8px', height: '8px', backgroundColor: '#3b82f6', borderRadius: '2px' }}></span>Sleep</span>
+                            <span style={{ display: 'flex', alignItems: 'center', gap: '4px' }}><span style={{ width: '8px', height: '8px', backgroundColor: '#f59e0b', borderRadius: '2px' }}></span>Distractions</span>
+                            <span style={{ display: 'flex', alignItems: 'center', gap: '4px' }}><span style={{ width: '8px', height: '8px', backgroundColor: '#6b7280', borderRadius: '2px' }}></span>Necessary/Rest</span>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* WIDGET: Daily log timelines */}
+                  {reportWidgets.find(w => w.id === 'timeline')?.visible && (
+                    <div style={{ backgroundColor: 'var(--card-bg)', border: '1px solid var(--border-color)', borderRadius: '10px', padding: '18px', display: 'flex', flexDirection: 'column', gap: '12px', boxShadow: '0 4px 10px rgba(0,0,0,0.1)', gridColumn: 'span 2' }}>
+                      <span style={{ fontSize: '13px', fontWeight: 'bold', color: 'var(--text-white)', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        <i className="fas fa-history" style={{ color: '#eab308' }}></i> Timeline Events Tracker
+                      </span>
+                      
+                      {reportInsights.length === 0 ? (
+                        <div style={{ textAlign: 'center', padding: '40px 0', color: 'var(--text-muted)', fontSize: '12.5px' }}>
+                          No daily log events generated. Trim your journals to populate timeline.
+                        </div>
+                      ) : (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '14px', maxHeight: '400px', overflowY: 'auto' }}>
+                          {reportInsights.map((insight) => (
+                            <div key={insight.date} style={{ backgroundColor: 'var(--bg-main)', borderRadius: '8px', padding: '12px', border: '1px solid var(--border-color)' }}>
+                              <div style={{ fontSize: '12.5px', fontWeight: 'bold', color: 'var(--text-white)', marginBottom: '8px', borderBottom: '1px solid var(--border-color)', paddingBottom: '4px' }}>
+                                {insight.date}
+                              </div>
+                              {insight.events.length === 0 ? (
+                                <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>No timestamps parsed inside this day's daily log.</span>
+                              ) : (
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', paddingLeft: '8px' }}>
+                                  {insight.events.map((e, i) => (
+                                    <div key={i} style={{ display: 'flex', alignItems: 'flex-start', gap: '12px', fontSize: '12px' }}>
+                                      <span style={{ fontWeight: 'bold', color: 'var(--text-link)', minWidth: '65px', fontFamily: 'var(--font-mono)' }}>{e.time}</span>
+                                      <span style={{ color: 'var(--text-main)' }}>{e.text}</span>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                </div>
+
+              </div>
+            )}
+
+            {/* TAB: Obsidian-style Multi-Log Grid */}
+            {activeTab === 'multi-log' && (
+              <div style={{ maxWidth: '1000px', margin: '0 auto' }}>
+                <div style={{ marginBottom: '18px' }}>
+                  <h2 style={{ color: 'var(--text-white)', fontSize: '20px', fontWeight: '600' }}>Multi-Log Viewer</h2>
+                  <p style={{ color: 'var(--text-muted)', fontSize: '13px' }}>Grid overview matching Obsidian database cards. Click to zoom.</p>
+                </div>
+                
+                {reportInsights.length === 0 ? (
+                  <div style={{ textAlign: 'center', padding: '80px 0', border: '1px dashed var(--border-color)', borderRadius: '12px', color: 'var(--text-muted)' }}>
+                    <i className="fas fa-columns fa-2x" style={{ marginBottom: '12px' }}></i>
+                    <p style={{ fontSize: '13px' }}>No logs found. Trim your journals first.</p>
+                  </div>
+                ) : (
+                  <div className="obsidian-grid">
+                    {reportInsights.map((insight, idx) => (
+                      <div key={insight.date} className="obsidian-card" onClick={() => openLightbox(idx)}>
+                        <div>
+                          <div className="obsidian-card-title">{insight.date}</div>
+                          <div className="obsidian-card-body">
+                            {insight.events.length > 0 ? (
+                              insight.events.map((e, idx) => (
+                                <div key={idx} style={{ marginBottom: '4px' }}>
+                                  <strong>{e.time}</strong>: {e.text}
+                                </div>
+                              ))
+                            ) : (
+                              <span>No timeline events recorded.</span>
+                            )}
+                          </div>
+                        </div>
+                        <div style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '8px', borderTop: '1px solid var(--border-color)', paddingTop: '6px', display: 'flex', justifyContent: 'space-between' }}>
+                          <span>{insight.wordCount} words</span>
+                          <span><i className="fas fa-expand-arrows-alt"></i></span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* TAB: Custom Single File Viewer/Editor */}
+            {activeTab.includes(':') && (
+              <div style={{ maxWidth: '800px', margin: '0 auto', display: 'flex', flexDirection: 'column', height: '100%' }}>
+                
+                {/* File Header details */}
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', borderBottom: '1px solid var(--border-color)', paddingBottom: '10px' }}>
+                  <div>
+                    <h3 style={{ color: 'var(--text-white)', margin: 0 }}>{viewedFileName}</h3>
+                    <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Location: {settings[viewedFileFolder]}</span>
+                  </div>
+
+                  <div style={{ display: 'flex', gap: '8px' }}>
+                    {isEditingFile ? (
+                      <>
+                        <button onClick={saveEditedFile} style={{ backgroundColor: '#10b981', border: 'none', padding: '6px 12px', borderRadius: '4px', color: '#ffffff', fontSize: '12px', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                          <i className="fas fa-save"></i> Save File
+                        </button>
+                        <button onClick={() => setIsEditingFile(false)} style={{ backgroundColor: 'var(--bg-input)', border: '1px solid var(--border-color)', padding: '6px 12px', borderRadius: '4px', color: 'var(--text-white)', fontSize: '12px', cursor: 'pointer' }}>
+                          Cancel
+                        </button>
+                      </>
+                    ) : (
+                      <button onClick={() => setIsEditingFile(true)} style={{ backgroundColor: 'var(--accent-color)', border: 'none', padding: '6px 12px', borderRadius: '4px', color: '#ffffff', fontSize: '12px', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                        <i className="fas fa-edit"></i> Edit text
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Editor display */}
+                <div style={{ flex: 1, overflowY: 'auto' }}>
+                  {isEditingFile ? (
+                    <textarea 
+                      value={viewedFileContent}
+                      onChange={(e) => setViewedFileContent(e.target.value)}
+                      style={{
+                        width: '100%',
+                        height: '70vh',
+                        backgroundColor: 'var(--bg-input)',
+                        border: '1px solid var(--border-color)',
+                        color: 'var(--text-white)',
+                        padding: '16px',
+                        borderRadius: '6px',
+                        fontSize: '13px',
+                        fontFamily: 'var(--font-mono)',
+                        resize: 'none',
+                        outline: 'none'
+                      }}
+                    />
+                  ) : (
+                    <pre style={{
+                      backgroundColor: 'var(--card-bg)',
+                      padding: '18px',
+                      borderRadius: '8px',
+                      border: '1px solid var(--border-color)',
+                      fontFamily: 'var(--font-mono)',
+                      fontSize: '13px',
+                      lineHeight: '1.6',
+                      overflowX: 'auto',
+                      whiteSpace: 'pre-wrap',
+                      color: 'var(--text-main)'
+                    }}>
+                      {viewedFileContent}
+                    </pre>
+                  )}
+                </div>
+
+              </div>
+            )}
+
+          </div>
+
+          {/* Bottom status bar */}
+          <div className="status-bar">
+            <div>
+              <i className="fas fa-info-circle"></i> Weekly Review Helper - Ready
+            </div>
+            <div>
+              Raw: {rawFiles.length} | Trimmed: {trimmedFiles.length} | Reflections: {reflectionFiles.length} | Todos: {todoFiles.length}
+            </div>
+            <div style={{ fontFamily: 'var(--font-mono)' }}>
+              settings.json: {settings.absolutePath || 'c:\\Users\\fbase\\All_Antigravity_projects\\Weekly_review_helper\\settings.json'}
+            </div>
+          </div>
+
+        </div>
+
+      </div>
+
+      {/* Lightbox zoomed popup (WhatsApp style log view modal with split reflection note) */}
+      {lightboxLogIndex !== -1 && (() => {
+        const activeLog = reportInsights[lightboxLogIndex];
+        return (
+          <div className="lightbox-overlay" onClick={() => setLightboxLogIndex(-1)}>
+            
+            {/* Left Nav Button */}
+            <button className="lightbox-nav-btn lightbox-nav-prev" onClick={(e) => { e.stopPropagation(); navigateLightbox(-1); }}>
+              <i className="fas fa-chevron-left fa-lg"></i>
+            </button>
+
+            <div className="lightbox-content" style={{ maxWidth: '1200px', width: '95%', height: '85vh' }} onClick={(e) => e.stopPropagation()}>
+              <div className="lightbox-header">
+                <div>
+                  <h3 style={{ color: 'var(--text-white)', margin: 0, fontSize: '18px' }}>{activeLog.date}</h3>
+                  <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Zoom preview & reflection notebook</span>
+                </div>
+                <button className="lightbox-close" onClick={() => setLightboxLogIndex(-1)}>
+                  <i className="fas fa-times"></i>
+                </button>
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'row', flex: 1, overflow: 'hidden' }}>
+                {/* Left Column: Log content (60% width) */}
+                <div style={{ width: '60%', borderRight: '1px solid var(--border-color)', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+                  {/* Log header controls: timeline/raw, font size +/- */}
+                  <div style={{ padding: '10px 20px', borderBottom: '1px solid var(--border-color)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <div style={{ display: 'flex', gap: '8px' }}>
+                      <button 
+                        onClick={() => setLightboxViewMode('timeline')}
+                        style={{
+                          padding: '4px 10px',
+                          borderRadius: '4px',
+                          fontSize: '11px',
+                          cursor: 'pointer',
+                          backgroundColor: lightboxViewMode === 'timeline' ? 'var(--accent-color)' : 'var(--bg-sidebar)',
+                          border: '1px solid var(--border-color)',
+                          color: 'var(--text-white)'
+                        }}
+                      >
+                        Timeline
+                      </button>
+                      <button 
+                        onClick={() => setLightboxViewMode('raw')}
+                        style={{
+                          padding: '4px 10px',
+                          borderRadius: '4px',
+                          fontSize: '11px',
+                          cursor: 'pointer',
+                          backgroundColor: lightboxViewMode === 'raw' ? 'var(--accent-color)' : 'var(--bg-sidebar)',
+                          border: '1px solid var(--border-color)',
+                          color: 'var(--text-white)'
+                        }}
+                      >
+                        Raw Markdown
+                      </button>
+                    </div>
+                    <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                      <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Font Size:</span>
+                      <button 
+                        onClick={() => {
+                          const newSize = Math.max(10, lightboxFontSize - 1);
+                          setLightboxFontSize(newSize);
+                          localStorage.setItem('helper_lightbox_font_size', newSize);
+                        }}
+                        style={{
+                          width: '24px',
+                          height: '24px',
+                          borderRadius: '4px',
+                          fontSize: '12px',
+                          cursor: 'pointer',
+                          backgroundColor: 'var(--bg-sidebar)',
+                          border: '1px solid var(--border-color)',
+                          color: 'var(--text-white)',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center'
+                        }}
+                        title="Decrease font size"
+                      >
+                        -
+                      </button>
+                      <span style={{ fontSize: '12px', color: 'var(--text-white)', minWidth: '16px', textAlign: 'center' }}>{lightboxFontSize}px</span>
+                      <button 
+                        onClick={() => {
+                          const newSize = Math.min(32, lightboxFontSize + 1);
+                          setLightboxFontSize(newSize);
+                          localStorage.setItem('helper_lightbox_font_size', newSize);
+                        }}
+                        style={{
+                          width: '24px',
+                          height: '24px',
+                          borderRadius: '4px',
+                          fontSize: '12px',
+                          cursor: 'pointer',
+                          backgroundColor: 'var(--bg-sidebar)',
+                          border: '1px solid var(--border-color)',
+                          color: 'var(--text-white)',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center'
+                        }}
+                        title="Increase font size"
+                      >
+                        +
+                      </button>
+                    </div>
+                  </div>
+                  
+                  <div className="lightbox-body" style={{ fontSize: `${lightboxFontSize}px`, flex: 1, overflowY: 'auto', padding: '20px' }}>
+                    {lightboxViewMode === 'timeline' ? (
+                      activeLog.events.length > 0 ? (
+                        activeLog.events.map((e, idx) => (
+                          <div key={idx} style={{ marginBottom: '10px', display: 'flex', gap: '16px' }}>
+                            <span style={{ color: 'var(--text-link)', fontWeight: 'bold', minWidth: '70px', fontSize: `${lightboxFontSize}px` }}>{e.time}</span>
+                            <span style={{ color: 'var(--text-main)', fontSize: `${lightboxFontSize}px` }}>{e.text}</span>
+                          </div>
+                        ))
+                      ) : (
+                        <span style={{ color: 'var(--text-muted)' }}>No timeline entries found in this log.</span>
+                      )
+                    ) : (
+                      <div style={{ whiteSpace: 'pre-wrap', fontFamily: 'var(--font-mono)', fontSize: `${lightboxFontSize}px` }}>
+                        {rawLogTextContent || "No raw content loaded."}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Right Column: Reflection Notebook (40% width) */}
+                <div style={{ width: '40%', display: 'flex', flexDirection: 'column', overflow: 'hidden', backgroundColor: 'var(--bg-sidebar)' }}>
+                  <div style={{ padding: '10px 20px', borderBottom: '1px solid var(--border-color)', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <i className="fas fa-edit" style={{ color: '#a855f7', fontSize: '12px', flexShrink: 0 }}></i>
+                    <span style={{ fontSize: '12px', fontWeight: 'bold', color: 'var(--text-white)', flexShrink: 0 }}>Reflection Notebook</span>
+                    <span style={{ fontSize: '10px', color: 'var(--text-muted)', marginLeft: 'auto', flexShrink: 0 }}>persistent scratchpad</span>
+                  </div>
+
+                  {/* Editable save-target filename */}
+                  <div style={{ padding: '8px 16px', borderBottom: '1px solid var(--border-color)', display: 'flex', alignItems: 'center', gap: '8px', backgroundColor: 'rgba(168,85,247,0.06)' }}>
+                    <i className="fas fa-file-alt" style={{ fontSize: '11px', color: '#a855f7', flexShrink: 0 }}></i>
+                    <span style={{ fontSize: '10px', color: 'var(--text-muted)', flexShrink: 0 }}>Save as:</span>
+                    <input
+                      type="text"
+                      value={lightboxNoteFileName}
+                      onChange={(e) => setLightboxNoteFileName(e.target.value)}
+                      placeholder="e.g. reflection_2026_06_11.md"
+                      style={{
+                        flex: 1,
+                        backgroundColor: 'var(--bg-input)',
+                        border: '1px solid #a855f7',
+                        borderRadius: '3px',
+                        color: 'var(--text-white)',
+                        fontSize: '11px',
+                        padding: '3px 7px',
+                        outline: 'none',
+                        fontFamily: 'var(--font-mono)'
+                      }}
+                    />
+                  </div>
+                  
+                  <div style={{ flex: 1, display: 'flex', flexDirection: 'column', padding: '16px', gap: '12px' }}>
+                    <textarea 
+                      value={lightboxNoteContent}
+                      onChange={(e) => setLightboxNoteContent(e.target.value)}
+                      placeholder="Write down your daily reflections, key highlights, or items to carry over..."
+                      style={{
+                        flex: 1,
+                        backgroundColor: 'var(--bg-input)',
+                        border: '1px solid var(--border-color)',
+                        color: 'var(--text-white)',
+                        padding: '10px',
+                        borderRadius: '4px',
+                        fontSize: '12.5px',
+                        fontFamily: 'var(--font-mono)',
+                        resize: 'none',
+                        outline: 'none',
+                        lineHeight: '1.5'
+                      }}
+                    />
+                    <button 
+                      onClick={saveLightboxReflectionNote} 
+                      style={{
+                        backgroundColor: '#a855f7',
+                        color: '#ffffff',
+                        border: 'none',
+                        borderRadius: '4px',
+                        padding: '8px 12px',
+                        fontSize: '12px',
+                        cursor: 'pointer',
+                        fontWeight: 'bold',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: '6px',
+                        transition: 'background-color 0.2s'
+                      }}
+                      onMouseEnter={(e) => e.currentTarget.style.backgroundColor = '#9333ea'}
+                      onMouseLeave={(e) => e.currentTarget.style.backgroundColor = '#a855f7'}
+                    >
+                      <i className="fas fa-save"></i> Save to reflections/
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Right Nav Button */}
+            <button className="lightbox-nav-btn lightbox-nav-next" onClick={(e) => { e.stopPropagation(); navigateLightbox(1); }}>
+              <i className="fas fa-chevron-right fa-lg"></i>
+            </button>
+
+          </div>
+        );
+      })()}
+
     </div>
   );
 }
+
+// ─── Inline token renderer ───────────────────────────────────────────────────
+function renderInlineTokens(text, keyPrefix) {
+  if (!text) return null;
+  // Bold-italic ***text***, bold **text**, italic *text* or _text_, inline-code, strikethrough, links
+  const tokenRegex = /(\*\*\*.*?\*\*\*|\*\*.*?\*\*|_.*?_|\*.*?\*|`[^`]+`|~~.*?~~|\[([^\]]+)\]\(([^)]+)\))/g;
+  const tokens = text.split(tokenRegex);
+  return tokens.map((token, idx) => {
+    const k = `${keyPrefix}-${idx}`;
+    if (!token) return null;
+    if (token.startsWith('***') && token.endsWith('***')) {
+      return <strong key={k}><em>{token.slice(3, -3)}</em></strong>;
+    }
+    if (token.startsWith('**') && token.endsWith('**')) {
+      return <strong key={k} style={{ color: 'var(--text-white)' }}>{token.slice(2, -2)}</strong>;
+    }
+    if ((token.startsWith('*') && token.endsWith('*') && token.length > 2) ||
+        (token.startsWith('_') && token.endsWith('_') && token.length > 2)) {
+      return <em key={k} style={{ color: '#93c5fd' }}>{token.slice(1, -1)}</em>;
+    }
+    if (token.startsWith('`') && token.endsWith('`')) {
+      return <code key={k} style={{
+        backgroundColor: 'rgba(255,255,255,0.1)',
+        padding: '1px 5px',
+        borderRadius: '3px',
+        fontFamily: 'var(--font-mono)',
+        fontSize: '11px',
+        color: '#e2e8f0'
+      }}>{token.slice(1, -1)}</code>;
+    }
+    if (token.startsWith('~~') && token.endsWith('~~')) {
+      return <span key={k} style={{ textDecoration: 'line-through', opacity: 0.6 }}>{token.slice(2, -2)}</span>;
+    }
+    // markdown link [label](url)
+    const linkMatch = token.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
+    if (linkMatch) {
+      return <a key={k} href={linkMatch[2]} target="_blank" rel="noreferrer" style={{ color: '#60b0ff', textDecoration: 'underline' }}>{linkMatch[1]}</a>;
+    }
+    return token;
+  });
+}
+
+// ─── Table renderer ───────────────────────────────────────────────────────────
+function renderTable(lines, key) {
+  const rows = lines.map(l => l.split('|').slice(1, -1).map(c => c.trim()));
+  if (rows.length < 2) return null;
+  const headers = rows[0];
+  // row[1] is the separator line (---), skip it
+  const bodyRows = rows.slice(2);
+  return (
+    <div key={key} style={{ overflowX: 'auto', margin: '10px 0' }}>
+      <table style={{
+        borderCollapse: 'collapse',
+        width: '100%',
+        fontSize: '12.5px',
+        color: 'var(--text-main)'
+      }}>
+        <thead>
+          <tr style={{ borderBottom: '2px solid var(--border-color)' }}>
+            {headers.map((h, i) => (
+              <th key={i} style={{
+                padding: '6px 12px',
+                textAlign: 'left',
+                color: 'var(--text-white)',
+                fontWeight: '600',
+                backgroundColor: 'rgba(255,255,255,0.05)',
+                borderRight: '1px solid var(--border-color)'
+              }}>{renderInlineTokens(h, `th-${key}-${i}`)}</th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {bodyRows.map((row, ri) => (
+            <tr key={ri} style={{ borderBottom: '1px solid var(--border-color)', backgroundColor: ri % 2 === 0 ? 'transparent' : 'rgba(255,255,255,0.03)' }}>
+              {row.map((cell, ci) => (
+                <td key={ci} style={{
+                  padding: '5px 12px',
+                  borderRight: '1px solid var(--border-color)'
+                }}>{renderInlineTokens(cell, `td-${key}-${ri}-${ci}`)}</td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+// ─── Full markdown-to-React renderer ─────────────────────────────────────────
+function parseMarkdownToReact(text) {
+  if (!text) return null;
+
+  // Split out fenced code blocks first
+  const segments = text.split(/(```[\w]*\n[\s\S]*?```)/g);
+
+  const elements = [];
+  let globalKey = 0;
+
+  for (const segment of segments) {
+    globalKey++;
+    // ── Fenced code block ──
+    if (segment.startsWith('```')) {
+      const match = segment.match(/```(\w*)\n([\s\S]*?)```/);
+      const lang = match ? match[1] : '';
+      const code = match ? match[2].trim() : segment.slice(3, -3).trim();
+      elements.push(
+        <div key={globalKey} style={{ position: 'relative', margin: '10px 0' }}>
+          {lang && <span style={{
+            position: 'absolute', top: '6px', right: '10px',
+            fontSize: '10px', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)'
+          }}>{lang}</span>}
+          <pre style={{
+            backgroundColor: '#0d1117',
+            padding: '14px',
+            borderRadius: '6px',
+            fontFamily: 'var(--font-mono)',
+            fontSize: '12px',
+            overflowX: 'auto',
+            border: '1px solid var(--border-color)',
+            whiteSpace: 'pre',
+            margin: 0
+          }}>
+            <code style={{ color: '#e2e8f0' }}>{code}</code>
+          </pre>
+        </div>
+      );
+      continue;
+    }
+
+    // ── Process non-code segment line by line ──
+    const lines = segment.split('\n');
+    let i = 0;
+    while (i < lines.length) {
+      const line = lines[i];
+      globalKey++;
+
+      // Horizontal rule
+      if (/^(---+|===+|___+)\s*$/.test(line.trim())) {
+        elements.push(<hr key={globalKey} style={{ border: 'none', borderTop: '1px solid var(--border-color)', margin: '10px 0' }} />);
+        i++; continue;
+      }
+
+      // Heading H1–H6
+      const headingMatch = line.match(/^(#{1,6})\s+(.+)/);
+      if (headingMatch) {
+        const level = headingMatch[1].length;
+        const headingText = headingMatch[2];
+        const sizes = { 1: '20px', 2: '17px', 3: '15px', 4: '14px', 5: '13px', 6: '12px' };
+        const topMargins = { 1: '16px', 2: '14px', 3: '10px', 4: '8px', 5: '6px', 6: '4px' };
+        elements.push(
+          <div key={globalKey} style={{
+            fontSize: sizes[level],
+            fontWeight: '700',
+            color: 'var(--text-white)',
+            marginTop: topMargins[level],
+            marginBottom: '4px',
+            borderBottom: level <= 2 ? '1px solid var(--border-color)' : 'none',
+            paddingBottom: level <= 2 ? '4px' : '0'
+          }}>
+            {renderInlineTokens(headingText, `h${level}-${globalKey}`)}
+          </div>
+        );
+        i++; continue;
+      }
+
+      // Blockquote
+      if (line.startsWith('> ')) {
+        const quoteLines = [];
+        while (i < lines.length && lines[i].startsWith('> ')) {
+          quoteLines.push(lines[i].slice(2));
+          i++;
+          globalKey++;
+        }
+        elements.push(
+          <div key={globalKey} style={{
+            borderLeft: '3px solid #007acc',
+            paddingLeft: '12px',
+            margin: '8px 0',
+            color: 'var(--text-muted)',
+            fontStyle: 'italic'
+          }}>
+            {quoteLines.map((ql, qi) => <div key={qi}>{renderInlineTokens(ql, `bq-${globalKey}-${qi}`)}</div>)}
+          </div>
+        );
+        continue;
+      }
+
+      // Table (line starts with |)
+      if (line.startsWith('|')) {
+        const tableLines = [];
+        while (i < lines.length && lines[i].startsWith('|')) {
+          tableLines.push(lines[i]);
+          i++;
+          globalKey++;
+        }
+        elements.push(renderTable(tableLines, globalKey));
+        continue;
+      }
+
+      // Unordered list
+      if (/^\s*[-*+]\s/.test(line)) {
+        const listItems = [];
+        while (i < lines.length && /^\s*[-*+]\s/.test(lines[i])) {
+          const indent = lines[i].match(/^(\s*)/)[1].length;
+          const content = lines[i].replace(/^\s*[-*+]\s/, '');
+          listItems.push({ indent, content });
+          i++;
+          globalKey++;
+        }
+        elements.push(
+          <ul key={globalKey} style={{ paddingLeft: '18px', margin: '4px 0' }}>
+            {listItems.map((item, li) => (
+              <li key={li} style={{ marginLeft: `${item.indent}px`, marginBottom: '2px', color: 'var(--text-main)' }}>
+                {renderInlineTokens(item.content, `ul-${globalKey}-${li}`)}
+              </li>
+            ))}
+          </ul>
+        );
+        continue;
+      }
+
+      // Ordered list
+      if (/^\s*\d+\.\s/.test(line)) {
+        const listItems = [];
+        while (i < lines.length && /^\s*\d+\.\s/.test(lines[i])) {
+          const content = lines[i].replace(/^\s*\d+\.\s/, '');
+          listItems.push(content);
+          i++;
+          globalKey++;
+        }
+        elements.push(
+          <ol key={globalKey} style={{ paddingLeft: '20px', margin: '4px 0' }}>
+            {listItems.map((item, li) => (
+              <li key={li} style={{ marginBottom: '2px', color: 'var(--text-main)' }}>
+                {renderInlineTokens(item, `ol-${globalKey}-${li}`)}
+              </li>
+            ))}
+          </ol>
+        );
+        continue;
+      }
+
+      // Blank line – spacer
+      if (line.trim() === '') {
+        elements.push(<div key={globalKey} style={{ height: '6px' }} />);
+        i++; continue;
+      }
+
+      // Plain paragraph
+      elements.push(
+        <p key={globalKey} style={{ margin: '3px 0', lineHeight: '1.55', color: 'var(--text-main)' }}>
+          {renderInlineTokens(line, `p-${globalKey}`)}
+        </p>
+      );
+      i++;
+    }
+  }
+
+  return elements;
+}
+
