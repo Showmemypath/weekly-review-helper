@@ -1860,7 +1860,7 @@ export default function App() {
               <i className="fas fa-times"></i>
             </button>
           </div>
-          <div style={{ flex: 1, overflowY: 'auto' }}>
+          <div style={{ flex: 1, overflowY: expandedWidgetId === 'habitTracker' ? 'hidden' : 'auto' }}>
             {content}
           </div>
         </div>
@@ -2945,7 +2945,7 @@ export default function App() {
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '20px' }}>
                   {reportWidgets.find(w => w.id === 'todoChart')?.visible && (
                     <div style={{ backgroundColor: 'var(--card-bg)', border: '1px solid var(--border-color)', borderRadius: '10px', padding: '18px', display: 'flex', flexDirection: 'column', gap: '14px', boxShadow: '0 4px 10px rgba(0,0,0,0.1)' }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px 12px', flexWrap: 'wrap' }}>
                         <span style={{ fontSize: '13px', fontWeight: 'bold', color: 'var(--text-white)', display: 'flex', alignItems: 'center', gap: '8px' }}>
                           <i className="fas fa-tasks" style={{ color: '#10b981' }}></i> Daily Tasks Completion
                           <button 
@@ -2958,7 +2958,7 @@ export default function App() {
                         </span>
                         
                         {/* Navigation and View toggles */}
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                           {/* Chevron navigators */}
                           {todosData.length > 0 && (
                             <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
