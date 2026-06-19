@@ -88,6 +88,12 @@ export default function App() {
   // App notification state
   const [notification, setNotification] = useState(null);
 
+  // AI Queue & Rate Limiting states
+  const [analysisQueue, setAnalysisQueue] = useState([]);
+  const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [queueDelayActive, setQueueDelayActive] = useState(false);
+  const [hasAutoEnqueued, setHasAutoEnqueued] = useState(false);
+
   // Custom Confirmation Dialog state
   const [confirmDialog, setConfirmDialog] = useState({
     isOpen: false,
@@ -350,6 +356,107 @@ export default function App() {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [chatMessages]);
 
+  // AI Queue Processor effect
+  useEffect(() => {
+    if (!isAnalyzing || analysisQueue.length === 0 || queueDelayActive) return;
+
+    let active = true;
+    const nextFile = analysisQueue[0];
+
+    const processQueueItem = async () => {
+      try {
+        const url = `/api/report?forceAI=true&file=${nextFile}`;
+        const res = await fetch(url);
+        const data = await res.json();
+        
+        if (!active) return;
+
+        if (res.status === 429) {
+          showNotification("Gemini rate limit hit. Pausing for 60 seconds before retrying...", "warning");
+          setQueueDelayActive(true);
+          setTimeout(() => {
+            setQueueDelayActive(false);
+          }, 60000);
+          return;
+        }
+
+        if (!res.ok) {
+          throw new Error(data.error || 'Server error occurred');
+        }
+
+        // Success: Remove from queue
+        setAnalysisQueue(prev => prev.slice(1));
+        
+        // Refresh insights
+        if (data.dailyInsights) {
+          setReportInsights(data.dailyInsights);
+        }
+        if (data.reportConfig?.widgets) {
+          setReportWidgets(data.reportConfig.widgets);
+        }
+        if (data.reportConfig?.habits) {
+          setReportHabits(data.reportConfig.habits);
+        }
+
+        showNotification(`AI analyzed: ${nextFile}`, 'success');
+
+        // Introduce 5-second delay to stay well within 15 RPM
+        setQueueDelayActive(true);
+        setTimeout(() => {
+          setQueueDelayActive(false);
+        }, 5000);
+
+      } catch (err) {
+        if (!active) return;
+        console.error("Queue analysis error:", nextFile, err);
+        showNotification(`Failed to analyze ${nextFile}: ${err.message}`, 'error');
+        // Prevent getting stuck: dequeue item and add a short cooling delay
+        setAnalysisQueue(prev => prev.slice(1));
+        setQueueDelayActive(true);
+        setTimeout(() => {
+          setQueueDelayActive(false);
+        }, 2000);
+      }
+    };
+
+    processQueueItem();
+
+    return () => {
+      active = false;
+    };
+  }, [isAnalyzing, analysisQueue, queueDelayActive]);
+
+  // Stop analysis when queue is empty
+  useEffect(() => {
+    if (isAnalyzing && analysisQueue.length === 0 && !queueDelayActive) {
+      setIsAnalyzing(false);
+      showNotification('All queued AI analyses complete!', 'success');
+    }
+  }, [analysisQueue, isAnalyzing, queueDelayActive]);
+
+  // Background Auto-enqueue for fallback files
+  useEffect(() => {
+    if (reportInsights.length > 0 && !hasAutoEnqueued) {
+      const fallbackFiles = reportInsights
+        .filter(d => d.isFallback)
+        .map(d => d.fileName)
+        .filter(Boolean);
+      
+      if (fallbackFiles.length > 0) {
+        setHasAutoEnqueued(true);
+        setAnalysisQueue(prev => {
+          const newFiles = fallbackFiles.filter(f => !prev.includes(f));
+          if (newFiles.length === 0) return prev;
+          return [...prev, ...newFiles];
+        });
+        setIsAnalyzing(true);
+        showNotification(`Auto-enqueued ${fallbackFiles.length} fallback logs for background AI analysis`, 'info');
+      } else {
+        setHasAutoEnqueued(true);
+      }
+    }
+  }, [reportInsights, hasAutoEnqueued]);
+
   const loadAllDirectories = async () => {
     fetchFolderFiles('rawLogsFolder', setRawFiles);
     fetchFolderFiles('trimmedLogsFolder', setTrimmedFiles);
@@ -565,6 +672,7 @@ export default function App() {
       const data = await res.json();
       if (data.success) {
         showNotification(`Successfully trimmed ${data.count} daily logs!`, 'success');
+        setHasAutoEnqueued(false); // Check for new fallback files on next insights refresh
         loadAllDirectories();
         loadReportInsights();
       } else {
@@ -575,32 +683,33 @@ export default function App() {
     }
   };
 
-  const runAIAnalysis = async (fileName = null) => {
-    if (!fileName) {
+  const runAIAnalysis = (fileName = null) => {
+    const actualFileName = (fileName && typeof fileName === 'string') ? fileName : null;
+
+    if (!actualFileName) {
       const confirmAll = window.confirm("This will re-run AI analysis on ALL daily logs, which may consume a lot of your API quota. Are you sure you want to proceed?");
       if (!confirmAll) return;
-    }
 
-    const fileLabel = fileName ? `day (${fileName.replace('d_', '').replace('.md', '')})` : 'logs';
-    showNotification(`Running AI semantic analysis for ${fileLabel}...`, 'info');
-    try {
-      const url = fileName ? `/api/report?forceAI=true&file=${fileName}` : '/api/report?forceAI=true';
-      const res = await fetch(url);
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Server error occurred');
+      const allFiles = reportInsights.map(d => d.fileName).filter(Boolean);
+      if (allFiles.length === 0) {
+        showNotification("No logs available to analyze", "info");
+        return;
       }
-      setReportInsights(data.dailyInsights);
-      if (data.reportConfig?.widgets) {
-        setReportWidgets(data.reportConfig.widgets);
-      }
-      if (data.reportConfig?.habits) {
-        setReportHabits(data.reportConfig.habits);
-      }
-      showNotification('AI analysis complete!', 'success');
-    } catch (err) {
-      alert(`AI Re-analysis Failed!\n\nReason: ${err.message}`);
-      showNotification(`AI Re-analysis failed: ${err.message}`, 'error');
+      
+      // Stop current processing to reset queue
+      setIsAnalyzing(false);
+      setAnalysisQueue(allFiles);
+      setHasAutoEnqueued(true);
+      setIsAnalyzing(true);
+      showNotification(`Enqueued ${allFiles.length} logs for sequential AI analysis`, 'info');
+    } else {
+      // Enqueue a single file
+      setAnalysisQueue(prev => {
+        if (prev.includes(actualFileName)) return prev;
+        return [...prev, actualFileName];
+      });
+      setIsAnalyzing(true);
+      showNotification(`Enqueued ${actualFileName} for AI analysis`, 'info');
     }
   };
 
@@ -2643,7 +2752,67 @@ export default function App() {
                     <h2 style={{ color: 'var(--text-white)', fontSize: '22px', fontWeight: '600' }}>Weekly Review Insights</h2>
                     <p style={{ color: 'var(--text-muted)', fontSize: '13px' }}>Productivity summaries and habits gathered from local logs</p>
                   </div>
-                  <div style={{ display: 'flex', gap: '8px' }}>
+                  <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                    {(() => {
+                      const totalLogs = reportInsights.length;
+                      const aiAnalyzedLogs = reportInsights.filter(d => !d.isFallback).length;
+                      const pct = totalLogs > 0 ? (aiAnalyzedLogs / totalLogs) * 100 : 0;
+                      return totalLogs > 0 ? (
+                        <div 
+                          title="AI Analysis Coverage Progress"
+                          style={{
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: '4px',
+                            width: '120px',
+                            marginRight: '8px'
+                          }}
+                        >
+                          <div style={{
+                            height: '6px',
+                            width: '100%',
+                            backgroundColor: 'rgba(255, 255, 255, 0.1)',
+                            borderRadius: '3px',
+                            overflow: 'hidden',
+                            position: 'relative',
+                            boxShadow: isAnalyzing 
+                              ? '0 0 8px rgba(245, 158, 11, 0.4)' 
+                              : pct === 100 
+                                ? '0 0 8px rgba(16, 185, 129, 0.4)' 
+                                : 'none'
+                          }}>
+                            <div style={{
+                              height: '100%',
+                              width: `${pct}%`,
+                              borderRadius: '3px',
+                              transition: 'width 0.5s ease-in-out, background-color 0.5s ease-in-out',
+                              backgroundColor: isAnalyzing 
+                                ? '#f59e0b' 
+                                : pct === 100 
+                                  ? '#10b981' 
+                                  : '#3b82f6',
+                              boxShadow: isAnalyzing 
+                                ? '0 0 10px #f59e0b, 0 0 5px #f59e0b' 
+                                : 'none'
+                            }} />
+                          </div>
+                          <span style={{ 
+                            fontSize: '9px', 
+                            color: isAnalyzing 
+                              ? '#f59e0b' 
+                              : pct === 100 
+                                ? '#10b981' 
+                                : 'var(--text-muted)',
+                            fontWeight: '500',
+                            textTransform: 'uppercase',
+                            letterSpacing: '0.05em',
+                            whiteSpace: 'nowrap'
+                          }}>
+                            {isAnalyzing ? (queueDelayActive ? 'Rate Limit Pause' : 'Analyzing...') : (pct === 100 ? 'AI Sync Complete' : 'AI Analysis')}
+                          </span>
+                        </div>
+                      ) : null;
+                    })()}
                     <button 
                       onClick={() => setShowDashboardConfig(!showDashboardConfig)} 
                       className="settings-btn" 
@@ -2779,17 +2948,17 @@ export default function App() {
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
                         <span style={{ fontSize: '13px', fontWeight: 'bold', color: 'var(--text-white)', display: 'flex', alignItems: 'center', gap: '8px' }}>
                           <i className="fas fa-tasks" style={{ color: '#10b981' }}></i> Daily Tasks Completion
-                        </span>
-                        
-                        {/* Navigation and View toggles */}
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                           <button 
                             onClick={() => setExpandedWidgetId('todoChart')}
-                            style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '12px', padding: '2px 4px' }} 
+                            style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '12px', padding: '2px 4px', display: 'inline-flex', alignItems: 'center' }} 
                             title="Expand Widget"
                           >
                             <i className="fas fa-expand-alt"></i>
                           </button>
+                        </span>
+                        
+                        {/* Navigation and View toggles */}
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                           {/* Chevron navigators */}
                           {todosData.length > 0 && (
                             <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
@@ -3075,7 +3244,7 @@ export default function App() {
 
                   {/* WIDGET: Habit Streak Tracker */}
                   {reportWidgets.find(w => w.id === 'habitTracker')?.visible && (
-                    <div style={{ backgroundColor: 'var(--card-bg)', border: '1px solid var(--border-color)', borderRadius: '10px', padding: '18px', display: 'flex', flexDirection: 'column', gap: '14px', boxShadow: '0 4px 10px rgba(0,0,0,0.1)' }}>
+                    <div style={{ backgroundColor: 'var(--card-bg)', border: '1px solid var(--border-color)', borderRadius: '10px', padding: '18px', display: 'flex', flexDirection: 'column', gap: '14px', boxShadow: '0 4px 10px rgba(0,0,0,0.1)', minWidth: 0 }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                         <span style={{ fontSize: '13px', fontWeight: 'bold', color: 'var(--text-white)', display: 'flex', alignItems: 'center', gap: '8px' }}>
                           <i className="fas fa-fire" style={{ color: '#f97316' }}></i> Habit Streak Tracker (Last 7 Days)
