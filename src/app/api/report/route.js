@@ -90,6 +90,41 @@ function saveCache(cache) {
   fs.writeFileSync(cachePath, JSON.stringify(cache, null, 2), 'utf-8');
 }
 
+function parseFilenameToDate(fileName) {
+  const name = fileName.replace(/^d_/, '').replace(/\.md$/, '').trim();
+  
+  const ymdMatch = name.match(/^(\d{4})[-_](\d{1,2})[-_](\d{1,2})/);
+  if (ymdMatch) {
+    const y = ymdMatch[1];
+    const m = String(parseInt(ymdMatch[2], 10)).padStart(2, '0');
+    const d = String(parseInt(ymdMatch[3], 10)).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+
+  const monthMap = {
+    january: '01', february: '02', march: '03', april: '04', may: '05', june: '06',
+    july: '07', august: '08', september: '09', october: '10', november: '11', december: '12',
+    jan: '01', feb: '02', mar: '03', apr: '04', jun: '06', jul: '07', aug: '08', sep: '09', oct: '10', nov: '11', dec: '12'
+  };
+
+  const monthDayMatch = name.match(/^([a-zA-Z]+)\s+(\d+)/);
+  if (monthDayMatch) {
+    const mName = monthDayMatch[1].toLowerCase();
+    const day = monthDayMatch[2];
+    if (mName in monthMap) {
+      const m = monthMap[mName];
+      const d = String(parseInt(day, 10)).padStart(2, '0');
+      
+      const yearMatch = name.match(/\b(20\d{2})\b/);
+      const y = yearMatch ? yearMatch[1] : '2026';
+      
+      return `${y}-${m}-${d}`;
+    }
+  }
+
+  return name.replace(/\s+/g, '-').replace(/[^a-zA-Z0-9-]/g, '');
+}
+
 function timeToMinutes(timeStr) {
   const clean = timeStr.toLowerCase().replace(/\s+/g, '');
   const match = clean.match(/^(\d{1,2})(?::(\d{2}))?(am|pm)?$/);
@@ -313,6 +348,7 @@ export async function GET(request) {
   try {
     const { searchParams } = new URL(request.url);
     const forceAI = searchParams.get('forceAI');
+    const targetFile = searchParams.get('file');
 
     const config = getSettings();
     const trimmedDir = path.resolve(process.cwd(), config.trimmedLogsFolder);
@@ -336,8 +372,7 @@ export async function GET(request) {
       const wordCount = content.split(/\s+/).filter(Boolean).length;
       const charCount = content.length;
 
-      const dateMatch = file.match(/(\d{4})_(\d{2})_(\d{2})/);
-      const date = dateMatch ? `${dateMatch[1]}-${dateMatch[2]}-${dateMatch[3]}` : file.replace('d_', '').replace('.md', '').replace(/_/g, '-');
+      const date = parseFilenameToDate(file);
 
       const fileHash = crypto.createHash('md5').update(content).digest('hex');
       const cacheKey = `${file}_${fileHash}`;
@@ -345,8 +380,10 @@ export async function GET(request) {
       let insightsData = null;
       let cachedEntry = cache[cacheKey];
 
+      const shouldForceAI = forceAI === 'true' && (!targetFile || targetFile === file);
+
       // Check cache first
-      if (cachedEntry && cachedEntry.habitHash === habitHash && forceAI !== 'true') {
+      if (cachedEntry && cachedEntry.habitHash === habitHash && !shouldForceAI) {
         insightsData = {
           timeAllocation: cachedEntry.timeAllocation,
           habits: cachedEntry.habits,
@@ -372,8 +409,8 @@ export async function GET(request) {
           };
           saveCache(cache);
         } catch (err) {
-          // If forceAI is true, throw error to alert frontend
-          if (forceAI === 'true') {
+          // If shouldForceAI is true, throw error to alert frontend
+          if (shouldForceAI) {
             throw new Error(`AI analysis failed for ${file}: ${err.message}`);
           }
 

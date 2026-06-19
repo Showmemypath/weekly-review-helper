@@ -144,6 +144,9 @@ export default function App() {
   // Open Tabs Management Menu state
   const [isTabMenuOpen, setIsTabMenuOpen] = useState(false);
 
+  // Widget expansion state
+  const [expandedWidgetId, setExpandedWidgetId] = useState(null);
+
   // Batch selection states
   const [batchSelectModes, setBatchSelectModes] = useState({
     rawLogsFolder: false,
@@ -572,10 +575,17 @@ export default function App() {
     }
   };
 
-  const runAIAnalysis = async () => {
-    showNotification('Running AI semantic log analysis...', 'info');
+  const runAIAnalysis = async (fileName = null) => {
+    if (!fileName) {
+      const confirmAll = window.confirm("This will re-run AI analysis on ALL daily logs, which may consume a lot of your API quota. Are you sure you want to proceed?");
+      if (!confirmAll) return;
+    }
+
+    const fileLabel = fileName ? `day (${fileName.replace('d_', '').replace('.md', '')})` : 'logs';
+    showNotification(`Running AI semantic analysis for ${fileLabel}...`, 'info');
     try {
-      const res = await fetch('/api/report?forceAI=true');
+      const url = fileName ? `/api/report?forceAI=true&file=${fileName}` : '/api/report?forceAI=true';
+      const res = await fetch(url);
       const data = await res.json();
       if (!res.ok) {
         throw new Error(data.error || 'Server error occurred');
@@ -1453,6 +1463,298 @@ export default function App() {
             </div>
           </div>
         )}
+      </div>
+    );
+  };
+
+  const renderExpandedWidgetModal = () => {
+    if (!expandedWidgetId) return null;
+
+    let title = "";
+    let iconClass = "";
+    let iconColor = "";
+    let content = null;
+    let width = '600px';
+
+    if (expandedWidgetId === 'todoChart') {
+      title = "Daily Tasks Completion";
+      iconClass = "fa-tasks";
+      iconColor = "#10b981";
+      const selectedDay = todosData.find(d => d.date === selectedTodoDate);
+      content = (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+          <div style={{ flex: 1, maxHeight: '160px', display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', gap: '10px', padding: '12px 8px 4px 8px', backgroundColor: 'var(--bg-main)', borderRadius: '6px', border: '1px solid var(--border-color)' }}>
+            {todosData.slice(0, 14).reverse().map(d => {
+              const percent = d.stats.percent;
+              const barHeightPercent = Math.max(5, Math.round((percent / 100) * 75));
+              return (
+                <div key={d.date} style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', height: '100%', justifyContent: 'flex-end', position: 'relative' }} title={`${d.date}: ${percent}% completed`}>
+                  <div style={{ fontSize: '8px', color: percent === 100 ? '#10b981' : 'var(--text-white)', marginBottom: '4px', fontWeight: 'bold' }}>
+                    {percent}%
+                  </div>
+                  <div 
+                    style={{ 
+                      width: '100%', 
+                      height: `${barHeightPercent}%`, 
+                      backgroundColor: percent === 100 ? '#10b981' : 'var(--accent-color, #3b82f6)', 
+                      borderRadius: '4px 4px 0 0', 
+                      minHeight: '2px', 
+                      transition: 'height 0.3s ease'
+                    }}
+                  ></div>
+                  <div style={{ fontSize: '8px', color: 'var(--text-muted)', marginTop: '6px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', width: '100%', textAlign: 'center' }}>
+                    {d.date.substring(5)}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          <div style={{ fontSize: '11px', color: 'var(--text-muted)', textAlign: 'center', marginBottom: '8px' }}>
+            Last 14 days task completion rates
+          </div>
+          {selectedDay && (
+            <div style={{ borderTop: '1px solid var(--border-color)', paddingTop: '16px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <div style={{ fontSize: '13px', fontWeight: 'bold', color: 'var(--text-white)' }}>Checklist for {selectedDay.date}</div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: '350px', overflowY: 'auto' }}>
+                {selectedDay.tasks.map((task) => (
+                  <div 
+                    key={task.index} 
+                    onClick={() => toggleTodoTask(selectedDay.fileName, task.index, task.completed)}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '8px',
+                      padding: '8px 10px',
+                      borderRadius: '4px',
+                      backgroundColor: 'var(--bg-input)',
+                      cursor: 'pointer',
+                      fontSize: '12px',
+                      textDecoration: task.completed ? 'line-through' : 'none',
+                      color: task.completed ? 'var(--text-muted)' : 'var(--text-white)',
+                      borderLeft: `2.5px solid ${task.completed ? '#10b981' : '#f59e0b'}`
+                    }}
+                    className="file-item-hover"
+                  >
+                    <i className={`far ${task.completed ? 'fa-check-circle' : 'fa-circle'}`} style={{ color: task.completed ? '#10b981' : 'var(--text-muted)', fontSize: '13px' }}></i>
+                    <span>{task.text}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      );
+    } 
+    
+    else if (expandedWidgetId === 'focusAreas') {
+      title = "Study Focus Areas (All Available Data)";
+      iconClass = "fa-bullseye";
+      iconColor = "#a855f7";
+      const recentLogs = reportInsights.slice(0, 30);
+      const sums = { math: 0, ml: 0, programming: 0, writing: 0 };
+      recentLogs.forEach(d => {
+        if (d.focusAreas) {
+          sums.math += d.focusAreas.math || 0;
+          sums.ml += d.focusAreas.ml || 0;
+          sums.programming += d.focusAreas.programming || 0;
+          sums.writing += d.focusAreas.writing || 0;
+        }
+      });
+      const maxVal = Math.max(sums.math, sums.ml, sums.programming, sums.writing, 5);
+      content = (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+          <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>Focus breakdown over the last 30 days.</div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+            {[
+              { label: 'Math & Linear Algebra', value: sums.math, color: '#a855f7', icon: 'fa-square-root-alt' },
+              { label: 'Data Science & ML', value: sums.ml, color: '#10b981', icon: 'fa-brain' },
+              { label: 'Programming & Projects', value: sums.programming, color: '#007acc', icon: 'fa-code' },
+              { label: 'Writing & Planning', value: sums.writing, color: '#eab308', icon: 'fa-edit' }
+            ].map(area => {
+              const pct = Math.max(5, (area.value / maxVal) * 100);
+              return (
+                <div key={area.label} style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', color: 'var(--text-main)' }}>
+                    <span style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      <i className={`fas ${area.icon}`} style={{ color: area.color, fontSize: '13px' }}></i>
+                      {area.label}
+                    </span>
+                    <span style={{ fontWeight: 'bold', color: 'var(--text-white)' }}>{area.value} references</span>
+                  </div>
+                  <div style={{ height: '12px', backgroundColor: 'var(--bg-main)', borderRadius: '6px', overflow: 'hidden', border: '1px solid var(--border-color)' }}>
+                    <div style={{ width: `${pct}%`, height: '100%', backgroundColor: area.color, borderRadius: '6px', transition: 'width 0.5s' }}></div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      );
+    } 
+    
+    else if (expandedWidgetId === 'habitTracker') {
+      title = "Habit Streak Tracker (Last 30 Days)";
+      iconClass = "fa-fire";
+      iconColor = "#f97316";
+      width = '800px';
+      content = (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+          <div style={{ fontSize: '12px', color: 'var(--text-muted)' }}>Scroll vertically to see habit history over the last 30 days.</div>
+          <div style={{ overflowX: 'auto', width: '100%', paddingBottom: '6px' }}>
+            <div style={{ minWidth: `${100 + reportHabits.length * 90}px`, display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', borderBottom: '1px solid var(--border-color)', paddingBottom: '8px', fontSize: '11px', fontWeight: 'bold', color: 'var(--text-muted)' }}>
+                <span style={{ width: '100px', flexShrink: 0 }}>Date</span>
+                {reportHabits.map(habit => (
+                  <span key={habit.key} style={{ flex: 1, minWidth: '90px', textAlign: 'center' }}>
+                    {habit.icon} {habit.name}
+                  </span>
+                ))}
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: '450px', overflowY: 'auto' }}>
+                {reportInsights.slice(0, 30).map(d => {
+                  const h = d.habits || {};
+                  return (
+                    <div key={d.date} style={{ display: 'flex', alignItems: 'center', fontSize: '12px', padding: '6px 0', borderBottom: '1px dashed rgba(255,255,255,0.05)' }}>
+                      <span style={{ width: '100px', color: 'var(--text-muted)', fontWeight: 'bold', flexShrink: 0 }}>{d.date}</span>
+                      {reportHabits.map(habit => {
+                        const done = !!h[habit.key];
+                        return (
+                          <span key={habit.key} style={{ flex: 1, minWidth: '90px', textAlign: 'center' }}>
+                            <i 
+                              className={done ? "fas fa-check-circle" : "far fa-circle"} 
+                              style={{ color: done ? '#10b981' : 'rgba(255,255,255,0.1)', fontSize: '14px' }}
+                            ></i>
+                          </span>
+                        );
+                      })}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </div>
+      );
+    } 
+    
+    else if (expandedWidgetId === 'wordCount') {
+      title = "Reflection Lengths Trend";
+      iconClass = "fa-pen-nib";
+      iconColor = "#007acc";
+      width = '700px';
+      const localMaxWords = reportInsights.length > 0 ? Math.max(...reportInsights.map(d => d.wordCount), 100) : 100;
+      content = (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+          <div style={{ flex: 1, height: '200px', display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', gap: '10px', padding: '16px 12px 6px 12px', backgroundColor: 'var(--bg-main)', borderRadius: '6px', border: '1px solid var(--border-color)' }}>
+            {reportInsights.slice(0, 15).reverse().map(d => {
+              const barHeightPercent = Math.max(10, Math.round((d.wordCount / localMaxWords) * 75));
+              return (
+                <div key={d.date} style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', height: '100%', justifyContent: 'flex-end', position: 'relative' }} title={`${d.date}: ${d.wordCount} words`}>
+                  <div style={{ fontSize: '8px', color: 'var(--text-muted)', marginBottom: '4px' }}>{d.wordCount}</div>
+                  <div style={{ width: '100%', height: `${barHeightPercent}%`, backgroundColor: 'var(--accent-color)', borderRadius: '3px 3px 0 0', minHeight: '4px' }}></div>
+                  <div style={{ fontSize: '8px', color: 'var(--text-muted)', marginTop: '6px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', width: '100%', textAlign: 'center' }}>
+                    {d.date.substring(5)}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          <div style={{ fontSize: '11px', color: 'var(--text-muted)', textAlign: 'center' }}>
+            Last 15 logs reflection sizes (word counts)
+          </div>
+        </div>
+      );
+    } 
+    
+    else if (expandedWidgetId === 'timeAllocation') {
+      title = "Daily Time Distribution (Last 14 Days)";
+      iconClass = "fa-chart-bar";
+      iconColor = "#3b82f6";
+      width = '800px';
+      content = (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', maxHeight: '450px', overflowY: 'auto', paddingRight: '4px' }}>
+            {reportInsights.slice(0, 14).map(d => {
+              const alloc = d.timeAllocation || { work: 4, sleep: 7, distraction: 2, necessary: 3 };
+              const total = alloc.work + alloc.sleep + alloc.distraction + alloc.necessary;
+              const workPct = Math.max(0, Math.min(100, (alloc.work / total) * 100));
+              const sleepPct = Math.max(0, Math.min(100, (alloc.sleep / total) * 100));
+              const distractionPct = Math.max(0, Math.min(100, (alloc.distraction / total) * 100));
+              const necessaryPct = Math.max(0, Math.min(100, (alloc.necessary / total) * 100));
+
+              return (
+                <div key={d.date} style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', fontWeight: 'bold' }}>
+                    <span style={{ color: 'var(--text-white)' }}>{d.date}</span>
+                    <span style={{ color: 'var(--text-muted)', fontSize: '10px' }}>
+                      Work: {alloc.work}h | Sleep: {alloc.sleep}h | Distractions: {alloc.distraction}h | Necessary: {alloc.necessary}h
+                    </span>
+                  </div>
+                  <div style={{ height: '18px', display: 'flex', borderRadius: '4px', overflow: 'hidden', border: '1px solid var(--border-color)', backgroundColor: 'var(--bg-main)' }}>
+                    <div style={{ width: `${workPct}%`, backgroundColor: '#3b82f6', height: '100%' }} title={`Work: ${alloc.work} hours (${Math.round(workPct)}%)`}></div>
+                    <div style={{ width: `${sleepPct}%`, backgroundColor: '#10b981', height: '100%' }} title={`Sleep: ${alloc.sleep} hours (${Math.round(sleepPct)}%)`}></div>
+                    <div style={{ width: `${distractionPct}%`, backgroundColor: '#ef4444', height: '100%' }} title={`Distractions: ${alloc.distraction} hours (${Math.round(distractionPct)}%)`}></div>
+                    <div style={{ width: `${necessaryPct}%`, backgroundColor: '#6b7280', height: '100%' }} title={`Necessary: ${alloc.necessary} hours (${Math.round(necessaryPct)}%)`}></div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'center', gap: '16px', fontSize: '11px', borderTop: '1px solid var(--border-color)', paddingTop: '12px' }}>
+            <span style={{ display: 'flex', alignItems: 'center', gap: '6px', color: 'var(--text-main)' }}><span style={{ display: 'inline-block', width: '10px', height: '10px', backgroundColor: '#3b82f6', borderRadius: '2px' }}></span> Work</span>
+            <span style={{ display: 'flex', alignItems: 'center', gap: '6px', color: 'var(--text-main)' }}><span style={{ display: 'inline-block', width: '10px', height: '10px', backgroundColor: '#10b981', borderRadius: '2px' }}></span> Sleep</span>
+            <span style={{ display: 'flex', alignItems: 'center', gap: '6px', color: 'var(--text-main)' }}><span style={{ display: 'inline-block', width: '10px', height: '10px', backgroundColor: '#ef4444', borderRadius: '2px' }}></span> Distractions</span>
+            <span style={{ display: 'flex', alignItems: 'center', gap: '6px', color: 'var(--text-main)' }}><span style={{ display: 'inline-block', width: '10px', height: '10px', backgroundColor: '#6b7280', borderRadius: '2px' }}></span> Necessary</span>
+          </div>
+        </div>
+      );
+    } 
+    
+    else if (expandedWidgetId === 'timeline') {
+      title = "Timeline Events Tracker (All Days)";
+      iconClass = "fa-history";
+      iconColor = "#eab308";
+      width = '800px';
+      content = (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '14px', maxHeight: '550px', overflowY: 'auto' }}>
+          {reportInsights.map((insight) => (
+            <div key={insight.date} style={{ backgroundColor: 'var(--bg-main)', borderRadius: '8px', padding: '14px', border: '1px solid var(--border-color)' }}>
+              <div style={{ fontSize: '13px', fontWeight: 'bold', color: 'var(--text-white)', marginBottom: '10px', borderBottom: '1px solid var(--border-color)', paddingBottom: '6px' }}>
+                {insight.date}
+              </div>
+              {insight.events.length === 0 ? (
+                <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>No timestamps parsed inside this day's daily log.</span>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', paddingLeft: '8px' }}>
+                  {insight.events.map((e, i) => (
+                    <div key={i} style={{ display: 'flex', alignItems: 'flex-start', gap: '14px', fontSize: '13px' }}>
+                      <span style={{ fontWeight: 'bold', color: 'var(--text-link)', minWidth: '70px', fontFamily: 'var(--font-mono)' }}>{e.time}</span>
+                      <span style={{ color: 'var(--text-main)' }}>{e.text}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      );
+    }
+
+    return (
+      <div className="lightbox-overlay" onClick={() => setExpandedWidgetId(null)} style={{ zIndex: 1200, display: 'flex', justifyContent: 'center', alignItems: 'center' }}>
+        <div className="lightbox-content" style={{ maxWidth: width, width: '95%', maxHeight: '85vh', display: 'flex', flexDirection: 'column', padding: '24px', position: 'relative' }} onClick={(e) => e.stopPropagation()}>
+          <div className="lightbox-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--border-color)', paddingBottom: '12px', marginBottom: '16px' }}>
+            <h3 style={{ color: 'var(--text-white)', margin: 0, display: 'flex', alignItems: 'center', gap: '8px', fontSize: '15px' }}>
+              <i className={`fas ${iconClass}`} style={{ color: iconColor }}></i> {title}
+            </h3>
+            <button className="lightbox-close" onClick={() => setExpandedWidgetId(null)} style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '18px' }}>
+              <i className="fas fa-times"></i>
+            </button>
+          </div>
+          <div style={{ flex: 1, overflowY: 'auto' }}>
+            {content}
+          </div>
+        </div>
       </div>
     );
   };
@@ -2481,6 +2783,13 @@ export default function App() {
                         
                         {/* Navigation and View toggles */}
                         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                          <button 
+                            onClick={() => setExpandedWidgetId('todoChart')}
+                            style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '12px', padding: '2px 4px' }} 
+                            title="Expand Widget"
+                          >
+                            <i className="fas fa-expand-alt"></i>
+                          </button>
                           {/* Chevron navigators */}
                           {todosData.length > 0 && (
                             <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
@@ -2580,7 +2889,7 @@ export default function App() {
                           <div style={{ flex: 1, height: '160px', display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', gap: '10px', padding: '12px 8px 4px 8px', backgroundColor: 'var(--bg-main)', borderRadius: '6px', border: '1px solid var(--border-color)' }}>
                             {todosData.slice(0, 7).reverse().map(d => {
                               const percent = d.stats.percent;
-                              const barHeightPercent = Math.max(5, percent);
+                              const barHeightPercent = Math.max(5, Math.round((percent / 100) * 75));
                               return (
                                 <div key={d.date} style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', height: '100%', justifyContent: 'flex-end', position: 'relative' }} title={`${d.date}: ${percent}% completed (${d.stats.completed}/${d.stats.total} tasks)`}>
                                   <div style={{ fontSize: '9px', color: percent === 100 ? '#10b981' : 'var(--text-white)', marginBottom: '4px', fontWeight: 'bold' }}>
@@ -2724,9 +3033,18 @@ export default function App() {
                     
                     return (
                       <div style={{ backgroundColor: 'var(--card-bg)', border: '1px solid var(--border-color)', borderRadius: '10px', padding: '18px', display: 'flex', flexDirection: 'column', gap: '14px', boxShadow: '0 4px 10px rgba(0,0,0,0.1)' }}>
-                        <span style={{ fontSize: '13px', fontWeight: 'bold', color: 'var(--text-white)', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                          <i className="fas fa-bullseye" style={{ color: '#a855f7' }}></i> Study Focus Areas (Last 7 Days)
-                        </span>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                          <span style={{ fontSize: '13px', fontWeight: 'bold', color: 'var(--text-white)', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                            <i className="fas fa-bullseye" style={{ color: '#a855f7' }}></i> Study Focus Areas (Last 7 Days)
+                          </span>
+                          <button 
+                            onClick={() => setExpandedWidgetId('focusAreas')}
+                            style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '12px', padding: '2px 4px' }} 
+                            title="Expand Widget"
+                          >
+                            <i className="fas fa-expand-alt"></i>
+                          </button>
+                        </div>
                         <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
                           {[
                             { label: 'Math & Linear Algebra', value: sums.math, color: '#a855f7', icon: 'fa-square-root-alt' },
@@ -2758,9 +3076,18 @@ export default function App() {
                   {/* WIDGET: Habit Streak Tracker */}
                   {reportWidgets.find(w => w.id === 'habitTracker')?.visible && (
                     <div style={{ backgroundColor: 'var(--card-bg)', border: '1px solid var(--border-color)', borderRadius: '10px', padding: '18px', display: 'flex', flexDirection: 'column', gap: '14px', boxShadow: '0 4px 10px rgba(0,0,0,0.1)' }}>
-                      <span style={{ fontSize: '13px', fontWeight: 'bold', color: 'var(--text-white)', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        <i className="fas fa-fire" style={{ color: '#f97316' }}></i> Habit Streak Tracker (Last 7 Days)
-                      </span>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <span style={{ fontSize: '13px', fontWeight: 'bold', color: 'var(--text-white)', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                          <i className="fas fa-fire" style={{ color: '#f97316' }}></i> Habit Streak Tracker (Last 7 Days)
+                        </span>
+                        <button 
+                          onClick={() => setExpandedWidgetId('habitTracker')}
+                          style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '12px', padding: '2px 4px' }} 
+                          title="Expand Widget"
+                        >
+                          <i className="fas fa-expand-alt"></i>
+                        </button>
+                      </div>
                       {reportInsights.length === 0 ? (
                         <div style={{ textAlign: 'center', padding: '40px 0', color: 'var(--text-muted)', fontSize: '12.5px' }}>
                           No daily logs found. Trim logs to see metrics.
@@ -2776,7 +3103,7 @@ export default function App() {
                                 </span>
                               ))}
                             </div>
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', maxHeight: '180px', overflowY: 'auto' }}>
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
                               {reportInsights.slice(0, 7).map(d => {
                                 const h = d.habits || {};
                                 return (
@@ -2806,9 +3133,18 @@ export default function App() {
                   {/* WIDGET: Word Count Trend */}
                   {reportWidgets.find(w => w.id === 'wordCount')?.visible && (
                     <div style={{ backgroundColor: 'var(--card-bg)', border: '1px solid var(--border-color)', borderRadius: '10px', padding: '18px', display: 'flex', flexDirection: 'column', gap: '14px', boxShadow: '0 4px 10px rgba(0,0,0,0.1)' }}>
-                      <span style={{ fontSize: '13px', fontWeight: 'bold', color: 'var(--text-white)', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        <i className="fas fa-pen-nib" style={{ color: '#007acc' }}></i> Daily Reflection Lengths
-                      </span>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <span style={{ fontSize: '13px', fontWeight: 'bold', color: 'var(--text-white)', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                          <i className="fas fa-pen-nib" style={{ color: '#007acc' }}></i> Daily Reflection Lengths
+                        </span>
+                        <button 
+                          onClick={() => setExpandedWidgetId('wordCount')}
+                          style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '12px', padding: '2px 4px' }} 
+                          title="Expand Widget"
+                        >
+                          <i className="fas fa-expand-alt"></i>
+                        </button>
+                      </div>
                       {reportInsights.length === 0 ? (
                         <div style={{ textAlign: 'center', padding: '40px 0', color: 'var(--text-muted)', fontSize: '12.5px' }}>
                           No daily logs found. Trim logs to see metrics.
@@ -2819,7 +3155,7 @@ export default function App() {
                           {/* SVG Bar Chart */}
                           <div style={{ flex: 1, height: '140px', display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', gap: '8px', padding: '10px 4px 4px 4px', backgroundColor: 'var(--bg-main)', borderRadius: '6px', border: '1px solid var(--border-color)' }}>
                             {reportInsights.slice(0, 7).reverse().map(d => {
-                              const barHeightPercent = Math.max(10, Math.round((d.wordCount / maxWordCount) * 100));
+                              const barHeightPercent = Math.max(10, Math.round((d.wordCount / maxWordCount) * 75));
                               return (
                                 <div key={d.date} style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', height: '100%', justifyContent: 'flex-end', position: 'relative' }} title={`${d.date}: ${d.wordCount} words`}>
                                   <div style={{ fontSize: '9px', color: 'var(--text-muted)', marginBottom: '4px' }}>{d.wordCount}</div>
@@ -2843,9 +3179,18 @@ export default function App() {
                   {/* WIDGET: Time Allocation Stacked Bars */}
                   {reportWidgets.find(w => w.id === 'timeAllocation')?.visible && (
                     <div style={{ backgroundColor: 'var(--card-bg)', border: '1px solid var(--border-color)', borderRadius: '10px', padding: '18px', display: 'flex', flexDirection: 'column', gap: '14px', boxShadow: '0 4px 10px rgba(0,0,0,0.1)', gridColumn: 'span 2' }}>
-                      <span style={{ fontSize: '13px', fontWeight: 'bold', color: 'var(--text-white)', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        <i className="fas fa-chart-bar" style={{ color: '#3b82f6' }}></i> Daily Time Distribution (Work, Sleep, Distractions)
-                      </span>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <span style={{ fontSize: '13px', fontWeight: 'bold', color: 'var(--text-white)', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                          <i className="fas fa-chart-bar" style={{ color: '#3b82f6' }}></i> Daily Time Distribution (Work, Sleep, Distractions)
+                        </span>
+                        <button 
+                          onClick={() => setExpandedWidgetId('timeAllocation')}
+                          style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '12px', padding: '2px 4px' }} 
+                          title="Expand Widget"
+                        >
+                          <i className="fas fa-expand-alt"></i>
+                        </button>
+                      </div>
                       {reportInsights.length === 0 ? (
                         <div style={{ textAlign: 'center', padding: '40px 0', color: 'var(--text-muted)', fontSize: '12.5px' }}>
                           No daily logs found. Trim logs to see metrics.
@@ -2888,9 +3233,18 @@ export default function App() {
                   {/* WIDGET: Daily log timelines */}
                   {reportWidgets.find(w => w.id === 'timeline')?.visible && (
                     <div style={{ backgroundColor: 'var(--card-bg)', border: '1px solid var(--border-color)', borderRadius: '10px', padding: '18px', display: 'flex', flexDirection: 'column', gap: '12px', boxShadow: '0 4px 10px rgba(0,0,0,0.1)', gridColumn: 'span 2' }}>
-                      <span style={{ fontSize: '13px', fontWeight: 'bold', color: 'var(--text-white)', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        <i className="fas fa-history" style={{ color: '#eab308' }}></i> Timeline Events Tracker
-                      </span>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <span style={{ fontSize: '13px', fontWeight: 'bold', color: 'var(--text-white)', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                          <i className="fas fa-history" style={{ color: '#eab308' }}></i> Timeline Events Tracker
+                        </span>
+                        <button 
+                          onClick={() => setExpandedWidgetId('timeline')}
+                          style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '12px', padding: '2px 4px' }} 
+                          title="Expand Widget"
+                        >
+                          <i className="fas fa-expand-alt"></i>
+                        </button>
+                      </div>
                       
                       {reportInsights.length === 0 ? (
                         <div style={{ textAlign: 'center', padding: '40px 0', color: 'var(--text-muted)', fontSize: '12.5px' }}>
@@ -3058,6 +3412,8 @@ export default function App() {
 
       </div>
 
+      {renderExpandedWidgetModal()}
+
       {/* Lightbox zoomed popup (WhatsApp style log view modal with split reflection note) */}
       {lightboxLogIndex !== -1 && (() => {
         const activeLog = reportInsights[lightboxLogIndex];
@@ -3113,6 +3469,24 @@ export default function App() {
                         }}
                       >
                         Raw Markdown
+                      </button>
+                      <button 
+                        onClick={() => runAIAnalysis(activeLog.fileName)}
+                        style={{
+                          padding: '4px 10px',
+                          borderRadius: '4px',
+                          fontSize: '11px',
+                          cursor: 'pointer',
+                          backgroundColor: 'rgba(245, 158, 11, 0.2)',
+                          border: '1px solid rgba(245, 158, 11, 0.4)',
+                          color: '#f59e0b',
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: '4px'
+                        }}
+                        title="Re-run AI Analysis for this log only"
+                      >
+                        <i className="fas fa-magic"></i> AI Re-analyze Day
                       </button>
                     </div>
                     <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
