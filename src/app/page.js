@@ -29,7 +29,7 @@ export default function App() {
   const [todoFiles, setTodoFiles] = useState([]);
 
   // Editor states
-  const [openTabs, setOpenTabs] = useState(['dashboard', 'multi-log']);
+  const [openTabs, setOpenTabs] = useState(['dashboard', 'multi-log', 'weekly-synthesis']);
   const [activeTab, setActiveTab] = useState('dashboard');
   const [activeSidebarTab, setActiveSidebarTab] = useState('explorer'); // explorer, chat, notebook, settings
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
@@ -93,6 +93,14 @@ export default function App() {
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [queueDelayActive, setQueueDelayActive] = useState(false);
   const [hasAutoEnqueued, setHasAutoEnqueued] = useState(false);
+
+  // Weekly Synthesis states
+  const [weeksList, setWeeksList] = useState([]);
+  const [selectedWeek, setSelectedWeek] = useState(''); // "start|end"
+  const [weeklyReport, setWeeklyReport] = useState('');
+  const [weeklyStats, setWeeklyStats] = useState(null);
+  const [isGeneratingWeekly, setIsGeneratingWeekly] = useState(false);
+  const [weeklySaveFileName, setWeeklySaveFileName] = useState('');
 
   // Custom Confirmation Dialog state
   const [confirmDialog, setConfirmDialog] = useState({
@@ -193,14 +201,14 @@ export default function App() {
 
   // Bulk tab close functions
   const closeAllFileTabs = () => {
-    setOpenTabs(['dashboard', 'multi-log']);
+    setOpenTabs(['dashboard', 'multi-log', 'weekly-synthesis']);
     setActiveTab('dashboard');
     setIsTabMenuOpen(false);
     showNotification('Closed all file tabs');
   };
 
   const closeOtherFileTabs = () => {
-    const defaults = ['dashboard', 'multi-log'];
+    const defaults = ['dashboard', 'multi-log', 'weekly-synthesis'];
     const updated = defaults.includes(activeTab) ? defaults : [...defaults, activeTab];
     setOpenTabs(updated);
     setIsTabMenuOpen(false);
@@ -300,6 +308,7 @@ export default function App() {
     loadAllDirectories();
     loadReportInsights();
     loadTodos();
+    fetchWeeksList();
     if (typeof window !== 'undefined') {
       const savedSize = localStorage.getItem('helper_lightbox_font_size');
       if (savedSize) {
@@ -584,6 +593,76 @@ export default function App() {
       }
     } catch (err) {
       console.error('Error loading todos:', err);
+    }
+  };
+
+  const fetchWeeksList = async () => {
+    try {
+      const res = await fetch('/api/report/weekly');
+      const data = await res.json();
+      if (data.weeks) {
+        setWeeksList(data.weeks);
+        if (data.weeks.length > 0) {
+          const first = data.weeks[0];
+          setSelectedWeek(`${first.start}|${first.end}`);
+          setWeeklySaveFileName(`weekly_synthesis_${first.end.replace(/-/g, '_')}.md`);
+        }
+      }
+    } catch (err) {
+      console.error('Error fetching weeks list:', err);
+    }
+  };
+
+  const generateWeeklyReport = async () => {
+    if (!selectedWeek) return;
+    const [start, end] = selectedWeek.split('|');
+    setIsGeneratingWeekly(true);
+    showNotification('Aggregating weekly logs and calling AI synthesis...', 'info');
+    try {
+      const res = await fetch('/api/report/weekly', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ start, end })
+      });
+      const data = await res.json();
+      if (data.error) {
+        throw new Error(data.error);
+      }
+      setWeeklyReport(data.report);
+      setWeeklyStats(data.stats);
+      showNotification('Weekly AI Synthesis generated successfully!', 'success');
+    } catch (err) {
+      showNotification(`AI weekly synthesis failed: ${err.message}`, 'error');
+      alert(`Weekly Synthesis Failed!\n\nReason: ${err.message}`);
+    } finally {
+      setIsGeneratingWeekly(false);
+    }
+  };
+
+  const saveWeeklyReport = async () => {
+    if (!weeklyReport.trim() || !weeklySaveFileName.trim()) {
+      showNotification('No report content or filename specified', 'error');
+      return;
+    }
+    try {
+      const res = await fetch('/api/files', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          folder: 'reflectionsFolder',
+          file: weeklySaveFileName,
+          content: weeklyReport
+        })
+      });
+      const data = await res.json();
+      if (data.success) {
+        showNotification(`Weekly synthesis report saved as ${weeklySaveFileName}!`, 'success');
+        fetchFolderFiles('reflectionsFolder', setReflectionFiles);
+      } else {
+        showNotification(data.error || 'Failed to save weekly report', 'error');
+      }
+    } catch (err) {
+      showNotification('Error saving report: ' + err.message, 'error');
     }
   };
 
@@ -2636,6 +2715,9 @@ export default function App() {
                 } else if (tabId === 'multi-log') {
                   tabName = 'Multi-Log Viewer';
                   icon = 'fa-columns';
+                } else if (tabId === 'weekly-synthesis') {
+                  tabName = 'Weekly Synthesis';
+                  icon = 'fa-brain';
                 } else {
                   const parts = tabId.split(':');
                   tabName = parts[1];
@@ -2656,7 +2738,7 @@ export default function App() {
                   >
                     <i className={`fas ${icon}`} style={{ fontSize: '11px' }}></i>
                     <span>{tabName}</span>
-                    {tabId !== 'dashboard' && tabId !== 'multi-log' && (
+                    {tabId !== 'dashboard' && tabId !== 'multi-log' && tabId !== 'weekly-synthesis' && (
                       <span className="tab-close" onClick={(e) => closeTab(tabId, e)}>
                         <i className="fas fa-times"></i>
                       </span>
@@ -2697,6 +2779,7 @@ export default function App() {
                       let isSpecial = false;
                       if (tabId === 'dashboard') { name = 'Dashboard'; isSpecial = true; }
                       else if (tabId === 'multi-log') { name = 'Multi-Log Viewer'; isSpecial = true; }
+                      else if (tabId === 'weekly-synthesis') { name = 'Weekly Synthesis'; isSpecial = true; }
                       else { name = tabId.split(':')[1]; }
 
                       return (
@@ -3487,6 +3570,189 @@ export default function App() {
                         </div>
                       </div>
                     ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* TAB: Weekly AI Synthesis */}
+            {activeTab === 'weekly-synthesis' && (
+              <div style={{ maxWidth: '1000px', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '20px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px 16px' }}>
+                  <div>
+                    <h2 style={{ color: 'var(--text-white)', fontSize: '20px', fontWeight: '600', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      <i className="fas fa-brain" style={{ color: '#a855f7' }}></i> Weekly AI Synthesis
+                    </h2>
+                    <p style={{ color: 'var(--text-muted)', fontSize: '13px' }}>Aggregate daily insights into a professional weekly synthesis report</p>
+                  </div>
+                  
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                    <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>Select Week:</span>
+                    <select
+                      value={selectedWeek}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setSelectedWeek(val);
+                        if (val) {
+                          const [_, end] = val.split('|');
+                          setWeeklySaveFileName(`weekly_synthesis_${end.replace(/-/g, '_')}.md`);
+                        }
+                      }}
+                      style={{ backgroundColor: 'var(--bg-input)', border: '1px solid var(--border-color)', color: 'var(--text-white)', fontSize: '12px', padding: '6px 12px', borderRadius: '4px', outline: 'none' }}
+                    >
+                      {weeksList.map(w => (
+                        <option key={`${w.start}|${w.end}`} value={`${w.start}|${w.end}`}>{w.label}</option>
+                      ))}
+                    </select>
+
+                    <button
+                      onClick={generateWeeklyReport}
+                      disabled={isGeneratingWeekly || !selectedWeek}
+                      className="settings-btn"
+                      style={{ 
+                        padding: '6px 16px', 
+                        fontSize: '12px', 
+                        display: 'flex', 
+                        alignItems: 'center', 
+                        gap: '6px', 
+                        backgroundColor: 'var(--accent-color)', 
+                        color: '#ffffff',
+                        opacity: (isGeneratingWeekly || !selectedWeek) ? 0.6 : 1,
+                        cursor: (isGeneratingWeekly || !selectedWeek) ? 'not-allowed' : 'pointer'
+                      }}
+                    >
+                      <i className={isGeneratingWeekly ? "fas fa-spinner fa-spin" : "fas fa-magic"}></i> 
+                      {isGeneratingWeekly ? 'Analyzing...' : 'Generate AI Synthesis'}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Main Content Area */}
+                {isGeneratingWeekly ? (
+                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: '80px 0', border: '1px dashed var(--border-color)', borderRadius: '10px', backgroundColor: 'rgba(255,255,255,0.01)', gap: '16px' }}>
+                    <i className="fas fa-brain fa-3x fa-pulse" style={{ color: '#a855f7' }}></i>
+                    <div style={{ textAlign: 'center' }}>
+                      <p style={{ color: 'var(--text-white)', fontSize: '14px', fontWeight: 'bold' }}>Running Weekly Log Aggregation & Synthesis</p>
+                      <p style={{ color: 'var(--text-muted)', fontSize: '12px', marginTop: '4px' }}>Please wait, this will take about 5-10 seconds...</p>
+                    </div>
+                  </div>
+                ) : weeklyReport ? (
+                  <div style={{ display: 'flex', gap: '20px', alignItems: 'stretch' }}>
+                    {/* Left Pane: Stats Summary Card (40% width) */}
+                    <div style={{ width: '40%', backgroundColor: 'var(--card-bg)', border: '1px solid var(--border-color)', borderRadius: '10px', padding: '20px', display: 'flex', flexDirection: 'column', gap: '18px', boxShadow: '0 4px 10px rgba(0,0,0,0.1)' }}>
+                      <div>
+                        <h3 style={{ color: 'var(--text-white)', fontSize: '14px', fontWeight: 'bold', borderBottom: '1px solid var(--border-color)', paddingBottom: '8px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                          <i className="fas fa-chart-pie" style={{ color: 'var(--accent-color)' }}></i> Weekly Stats Summary
+                        </h3>
+                      </div>
+                      
+                      {weeklyStats && (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                          {/* General Hour Stats */}
+                          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                            <div style={{ backgroundColor: 'var(--bg-main)', border: '1px solid var(--border-color)', padding: '10px', borderRadius: '6px', textAlign: 'center' }}>
+                              <div style={{ fontSize: '10px', color: 'var(--text-muted)', fontWeight: 'bold', textTransform: 'uppercase' }}>Total Work</div>
+                              <div style={{ fontSize: '20px', color: '#10b981', fontWeight: 'bold', marginTop: '4px' }}>{weeklyStats.totalWork.toFixed(1)}h</div>
+                            </div>
+                            <div style={{ backgroundColor: 'var(--bg-main)', border: '1px solid var(--border-color)', padding: '10px', borderRadius: '6px', textAlign: 'center' }}>
+                              <div style={{ fontSize: '10px', color: 'var(--text-muted)', fontWeight: 'bold', textTransform: 'uppercase' }}>Avg Sleep</div>
+                              <div style={{ fontSize: '20px', color: '#3b82f6', fontWeight: 'bold', marginTop: '4px' }}>{weeklyStats.avgSleep.toFixed(1)}h/d</div>
+                            </div>
+                          </div>
+
+                          <div style={{ backgroundColor: 'var(--bg-main)', border: '1px solid var(--border-color)', padding: '10px 14px', borderRadius: '6px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                            <span style={{ fontSize: '11px', color: 'var(--text-muted)', fontWeight: 'bold' }}><i className="fas fa-mug-hot" style={{ color: '#f59e0b', marginRight: '6px' }}></i> Total Distractions</span>
+                            <span style={{ fontSize: '13px', color: '#f59e0b', fontWeight: 'bold' }}>{weeklyStats.totalDistractions.toFixed(1)}h</span>
+                          </div>
+
+                          {/* Habit Streak Compliance */}
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                            <div style={{ fontSize: '11px', color: 'var(--text-muted)', fontWeight: 'bold', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Habits Streak Summary</div>
+                            {Object.entries(weeklyStats.habits).map(([key, h]) => (
+                              <div key={key} style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px' }}>
+                                  <span style={{ color: 'var(--text-main)' }}>{h.name}</span>
+                                  <span style={{ color: 'var(--text-muted)', fontWeight: '500' }}>{h.completed}/{h.total} days ({h.percent}%)</span>
+                                </div>
+                                <div style={{ height: '4px', backgroundColor: 'rgba(255,255,255,0.05)', borderRadius: '2px', overflow: 'hidden' }}>
+                                  <div style={{ height: '100%', width: `${h.percent}%`, backgroundColor: h.percent === 100 ? '#10b981' : 'var(--accent-color)', borderRadius: '2px' }} />
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+
+                          {/* Focus Areas Keyword Stats */}
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', borderTop: '1px solid var(--border-color)', paddingTop: '14px' }}>
+                            <div style={{ fontSize: '11px', color: 'var(--text-muted)', fontWeight: 'bold', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Focus Areas (references)</div>
+                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', fontSize: '11.5px' }}>
+                              <div style={{ display: 'flex', justifyContent: 'space-between', padding: '6px 10px', backgroundColor: 'var(--bg-main)', borderRadius: '4px' }}>
+                                <span style={{ color: 'var(--text-muted)' }}>Mathematics</span>
+                                <span style={{ color: 'var(--text-white)', fontWeight: 'bold' }}>{weeklyStats.focusAreas.math}</span>
+                              </div>
+                              <div style={{ display: 'flex', justifyContent: 'space-between', padding: '6px 10px', backgroundColor: 'var(--bg-main)', borderRadius: '4px' }}>
+                                <span style={{ color: 'var(--text-muted)' }}>Machine Learning</span>
+                                <span style={{ color: 'var(--text-white)', fontWeight: 'bold' }}>{weeklyStats.focusAreas.ml}</span>
+                              </div>
+                              <div style={{ display: 'flex', justifyContent: 'space-between', padding: '6px 10px', backgroundColor: 'var(--bg-main)', borderRadius: '4px' }}>
+                                <span style={{ color: 'var(--text-muted)' }}>Programming</span>
+                                <span style={{ color: 'var(--text-white)', fontWeight: 'bold' }}>{weeklyStats.focusAreas.programming}</span>
+                              </div>
+                              <div style={{ display: 'flex', justifyContent: 'space-between', padding: '6px 10px', backgroundColor: 'var(--bg-main)', borderRadius: '4px' }}>
+                                <span style={{ color: 'var(--text-muted)' }}>Writing/Planning</span>
+                                <span style={{ color: 'var(--text-white)', fontWeight: 'bold' }}>{weeklyStats.focusAreas.writing}</span>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Right Pane: Markdown Report Editor (60% width) */}
+                    <div style={{ width: '60%', backgroundColor: 'var(--card-bg)', border: '1px solid var(--border-color)', borderRadius: '10px', display: 'flex', flexDirection: 'column', overflow: 'hidden', boxShadow: '0 4px 10px rgba(0,0,0,0.1)' }}>
+                      <div style={{ padding: '10px 20px', borderBottom: '1px solid var(--border-color)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', backgroundColor: 'rgba(255,255,255,0.01)', gap: '10px' }}>
+                        <span style={{ fontSize: '13px', fontWeight: 'bold', color: 'var(--text-white)' }}><i className="fas fa-edit" style={{ color: '#a855f7', marginRight: '6px' }}></i> Synthesis Report Editor</span>
+                        <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                          <span style={{ fontSize: '10px', color: 'var(--text-muted)' }}>Save File:</span>
+                          <input
+                            type="text"
+                            value={weeklySaveFileName}
+                            onChange={(e) => setWeeklySaveFileName(e.target.value)}
+                            style={{ backgroundColor: 'var(--bg-input)', border: '1px solid var(--border-color)', borderRadius: '4px', color: 'var(--text-white)', fontSize: '11px', padding: '3px 6px', width: '180px', fontFamily: 'var(--font-mono)' }}
+                          />
+                          <button
+                            onClick={saveWeeklyReport}
+                            className="settings-btn"
+                            style={{ padding: '4px 10px', fontSize: '11px', backgroundColor: '#10b981', color: '#ffffff' }}
+                          >
+                            <i className="fas fa-save"></i> Save Report
+                          </button>
+                        </div>
+                      </div>
+
+                      <textarea
+                        value={weeklyReport}
+                        onChange={(e) => setWeeklyReport(e.target.value)}
+                        style={{
+                          width: '100%',
+                          flex: 1,
+                          minHeight: '380px',
+                          padding: '16px',
+                          backgroundColor: 'var(--bg-main)',
+                          color: 'var(--text-main)',
+                          fontFamily: 'var(--font-mono)',
+                          fontSize: '13px',
+                          lineHeight: '1.6',
+                          border: 'none',
+                          resize: 'none',
+                          outline: 'none'
+                        }}
+                      />
+                    </div>
+                  </div>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: '80px 0', border: '1px dashed var(--border-color)', borderRadius: '10px', color: 'var(--text-muted)' }}>
+                    <i className="fas fa-magic fa-2x" style={{ marginBottom: '12px', color: '#a855f7' }}></i>
+                    <p style={{ fontSize: '13px' }}>Select a week and click "Generate AI Synthesis" to aggregate your daily logs.</p>
                   </div>
                 )}
               </div>
