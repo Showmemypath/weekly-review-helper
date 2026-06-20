@@ -64,45 +64,103 @@ function getReportConfig() {
   return defaults;
 }
 
-// Simple keyword score search chunking
-function localKeywordSearch(query, filesData, topN = 5) {
-  const queryTerms = query.toLowerCase().split(/\s+/).filter(t => t.length > 2);
-  if (queryTerms.length === 0) {
-    return filesData.slice(0, topN).map(f => `[From ${f.name}]:\n${f.content}`);
-  }
-
+// Local TF-IDF Vector Space Model for Semantic Retrieval
+function localVectorSearch(query, filesData, topN = 6) {
   const chunks = [];
   for (const file of filesData) {
     const paragraphs = file.content.split('\n\n').filter(p => p.trim().length > 10);
-    for (const paragraph of paragraphs) {
+    for (let idx = 0; idx < paragraphs.length; idx++) {
       chunks.push({
+        id: `${file.name}-chunk-${idx}`,
         fileName: file.name,
-        content: paragraph.trim(),
-        score: 0
+        type: file.type,
+        content: paragraphs[idx].trim(),
+        tokens: paragraphs[idx].toLowerCase().replace(/[^\w\s]/g, '').split(/\s+/).filter(t => t.length > 2)
       });
     }
   }
 
-  for (const chunk of chunks) {
-    const contentLower = chunk.content.toLowerCase();
-    let score = 0;
-    for (const term of queryTerms) {
-      if (contentLower.includes(term)) {
-        const matches = (contentLower.match(new RegExp(term, 'g')) || []).length;
-        score += matches;
+  if (chunks.length === 0) return [];
+
+  // Build vocabulary and document frequency (DF)
+  const vocab = new Set();
+  const df = {};
+  chunks.forEach(chunk => {
+    const uniqueTokens = new Set(chunk.tokens);
+    uniqueTokens.forEach(token => {
+      vocab.add(token);
+      df[token] = (df[token] || 0) + 1;
+    });
+  });
+
+  // Calculate IDF for each term
+  const N = chunks.length;
+  const idf = {};
+  vocab.forEach(token => {
+    idf[token] = Math.log(1 + N / (df[token] || 1));
+  });
+
+  // Helper to build TF-IDF vector
+  const getVector = (tokens) => {
+    const tf = {};
+    tokens.forEach(t => {
+      tf[t] = (tf[t] || 0) + 1;
+    });
+
+    const vec = {};
+    Object.keys(tf).forEach(t => {
+      if (vocab.has(t)) {
+        vec[t] = tf[t] * idf[t];
       }
-    }
-    chunk.score = score;
+    });
+    return vec;
+  };
+
+  // Helper for Euclidean length
+  const getLength = (vec) => {
+    let sum = 0;
+    Object.values(vec).forEach(val => {
+      sum += val * val;
+    });
+    return Math.sqrt(sum) || 1;
+  };
+
+  // Helper for dot product
+  const dotProduct = (v1, v2) => {
+    let sum = 0;
+    Object.keys(v1).forEach(t => {
+      if (v2[t]) {
+        sum += v1[t] * v2[t];
+      }
+    });
+    return sum;
+  };
+
+  const queryTokens = query.toLowerCase().replace(/[^\w\s]/g, '').split(/\s+/).filter(t => t.length > 2);
+  const queryVector = getVector(queryTokens);
+  const queryLength = getLength(queryVector);
+
+  if (queryLength === 0) {
+    return chunks.slice(0, topN).map(c => `[From ${c.fileName} (${c.type})]:\n${c.content}`);
   }
 
-  chunks.sort((a, b) => b.score - a.score);
-  
-  const matches = chunks.filter(c => c.score > 0);
-  if (matches.length === 0) {
-    // Fallback to latest text paragraphs if no match found
-    return chunks.slice(0, topN).map(c => `[From ${c.fileName}]:\n${c.content}`);
-  }
-  return matches.slice(0, topN).map(c => `[From ${c.fileName}]:\n${c.content}`);
+  const scoredChunks = chunks.map(chunk => {
+    const chunkVector = getVector(chunk.tokens);
+    const chunkLength = getLength(chunkVector);
+    const dot = dotProduct(queryVector, chunkVector);
+    const similarity = dot / (queryLength * chunkLength);
+
+    return {
+      ...chunk,
+      score: similarity
+    };
+  });
+
+  scoredChunks.sort((a, b) => b.score - a.score);
+  const matches = scoredChunks.filter(c => c.score > 0);
+  const results = matches.length > 0 ? matches.slice(0, topN) : scoredChunks.slice(0, topN);
+
+  return results.map(c => `[From ${c.fileName} (${c.type}) - Cosine Similarity: ${c.score.toFixed(3)}]:\n${c.content}`);
 }
 
 async function callLLM(provider, settings, systemPrompt, userMessage) {
@@ -255,7 +313,7 @@ export async function POST(request) {
         const recentFiles = allFilesData.slice(0, 30);
         contextText = recentFiles.map(f => `=== [${f.type}] File: ${f.name} ===\n${f.content}\n`).join('\n');
       } else {
-        const matchedChunks = localKeywordSearch(message, allFilesData, 6);
+        const matchedChunks = localVectorSearch(message, allFilesData, 6);
         contextText = matchedChunks.join('\n\n');
       }
     }

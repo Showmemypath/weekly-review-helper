@@ -25,6 +25,8 @@ export async function GET(request) {
     let folderAbsolutePath;
     if (folderKey === 'reportConfig') {
       folderAbsolutePath = path.resolve(process.cwd(), '.helper_data');
+    } else if (folderKey === 'root') {
+      folderAbsolutePath = process.cwd();
     } else {
       const config = getSettings();
       const folderRelativePath = config[folderKey];
@@ -71,6 +73,8 @@ export async function POST(request) {
     let folderAbsolutePath;
     if (folder === 'reportConfig') {
       folderAbsolutePath = path.resolve(process.cwd(), '.helper_data');
+    } else if (folder === 'root') {
+      folderAbsolutePath = process.cwd();
     } else {
       const config = getSettings();
       const folderRelativePath = config[folder];
@@ -101,6 +105,8 @@ export async function DELETE(request) {
     let folderAbsolutePath;
     if (folder === 'reportConfig') {
       folderAbsolutePath = path.resolve(process.cwd(), '.helper_data');
+    } else if (folder === 'root') {
+      folderAbsolutePath = process.cwd();
     } else {
       const config = getSettings();
       const folderRelativePath = config[folder];

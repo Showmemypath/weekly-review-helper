@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import sqlite3 from 'sqlite3';
 
 const settingsPath = path.join(process.cwd(), 'settings.json');
 const reportConfigPath = path.join(process.cwd(), '.helper_data', 'report_config.json');
@@ -22,7 +23,8 @@ function getReportConfig() {
       { id: "timeAllocation", name: "Daily Time Distribution", visible: true },
       { id: "focusAreas", name: "Study Focus Areas", visible: true },
       { id: "habitTracker", name: "Habit Streak Tracker", visible: true },
-      { id: "wordCount", name: "Reflection Word Count", visible: false }
+      { id: "wordCount", name: "Reflection Word Count", visible: false },
+      { id: "correlationWidget", name: "Sleep vs Work Correlation Scatter Plot", visible: true }
     ],
     habits: [
       { key: "park", name: "Park", icon: "🌳", keywords: ["park"] },
@@ -187,7 +189,20 @@ You MUST follow this JSON schema exactly:
     "ml": 0,
     "programming": 0,
     "writing": 0
-  }
+  },
+  "startedItems": [
+    {
+      "name": "project name",
+      "description": "brief description of what was started or worked on",
+      "status": "active"
+    }
+  ],
+  "backlogProjects": [
+    {
+      "name": "future project idea",
+      "description": "brief description of project to make in future"
+    }
+  ]
 }
 
 Guidelines for parsing durations:
@@ -195,6 +210,10 @@ Guidelines for parsing durations:
 - Sleep: Sleeping time at night or afternoon naps.
 - Distractions: Reading manhwa, playing games, katana, youtube, insta, ASMR, rest breaks.
 - Necessary: Waking up, park, breakfast, bath/shower/nhaya, dining, chores.
+
+Extract started items and backlog projects:
+- startedItems: Identify any software project, study routine, or specific task that the log indicates was started or actively worked on (set status to "active", or "paused" if the log indicates a pause/skip).
+- backlogProjects: Identify any project ideas or certificate courses that the user stashed, mentioned wanting to work on, or explore in the future under todo lists or daily reflection text.
 
 For custom habits, set them to true if the text matches their search criteria. Custom habits to check:
 ${habitsList.map(h => `- ${h.name} (key: "${h.key}"): keywords/intent matches [${h.keywords.join(', ')}]`).join('\n')}
@@ -344,6 +363,52 @@ export function parseTimeline(content) {
   return events;
 }
 
+function upsertExtractedItems(startedItems, backlogProjects, dateStr) {
+  const dbPath = path.resolve(process.cwd(), '.helper_data', 'localize.db');
+  const dbDir = path.dirname(dbPath);
+  if (!fs.existsSync(dbDir)) {
+    fs.mkdirSync(dbDir, { recursive: true });
+  }
+
+  const db = new sqlite3.Database(dbPath);
+  db.serialize(() => {
+    // Upsert started items
+    if (startedItems && Array.isArray(startedItems)) {
+      const stmt = db.prepare(`
+        INSERT INTO started_items (name, description, date_started, date_last_active, status)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(name) DO UPDATE SET
+          description = excluded.description,
+          date_last_active = excluded.date_last_active,
+          status = excluded.status;
+      `);
+      for (const item of startedItems) {
+        if (item.name && item.name.trim()) {
+          stmt.run(item.name.trim(), item.description || '', dateStr, dateStr, item.status || 'active');
+        }
+      }
+      stmt.finalize();
+    }
+
+    // Upsert backlog projects
+    if (backlogProjects && Array.isArray(backlogProjects)) {
+      const stmt = db.prepare(`
+        INSERT INTO project_backlog (name, description, date_added, notes)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(name) DO UPDATE SET
+          description = excluded.description;
+      `);
+      for (const proj of backlogProjects) {
+        if (proj.name && proj.name.trim()) {
+          stmt.run(proj.name.trim(), proj.description || '', dateStr, '');
+        }
+      }
+      stmt.finalize();
+    }
+  });
+  db.close();
+}
+
 export async function GET(request) {
   try {
     const { searchParams } = new URL(request.url);
@@ -394,13 +459,19 @@ export async function GET(request) {
         // Run AI analysis
         try {
           const aiResult = await analyzeLogWithAI(content, habitsList, config);
-          
-          insightsData = {
-            timeAllocation: aiResult.timeAllocation,
-            habits: aiResult.habits,
-            focusAreas: aiResult.focusAreas,
-            isFallback: false
-          };
+        
+        insightsData = {
+          timeAllocation: aiResult.timeAllocation,
+          habits: aiResult.habits,
+          focusAreas: aiResult.focusAreas,
+          isFallback: false
+        };
+
+        try {
+          upsertExtractedItems(aiResult.startedItems, aiResult.backlogProjects, date);
+        } catch (dbErr) {
+          console.error('Failed to upsert extracted items:', dbErr);
+        }
 
           // Cache it
           cache[cacheKey] = {

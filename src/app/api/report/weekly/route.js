@@ -67,23 +67,24 @@ function parseFilenameToDate(fileName) {
 async function generateWeeklyReportAI(weeklyData, settings) {
   const provider = settings.aiProvider || 'Gemini';
   
-  const systemPrompt = `You are an expert executive coach and personal assistant. Analyze the weekly productivity statistics and daily timelines provided, and generate a comprehensive Weekly Synthesis Report in Markdown format.
+  const systemPrompt = `You are an expert executive coach and personal assistant. Analyze the productivity statistics and daily timelines provided for the period from ${weeklyData.start} to ${weeklyData.end}, and generate a comprehensive Review Synthesis Report in Markdown format.
 
 Your report should contain the following structured sections:
-1. ## 🎯 Weekly Overview: A concise summary of the week's accomplishments and overall focus.
+1. ## 🎯 Period Overview: A concise summary of the period's accomplishments and overall focus.
 2. ## 📊 Time & Productivity Audit: Discuss the time spent on Work vs Sleep vs Distractions. Provide constructive insights based on the average sleep and distraction levels.
 3. ## 🔥 Habits & Streaks Review: Evaluate the habit streaks (e.g. Workouts, Hydration). Highlight any perfect streaks and identify habits that need attention.
 4. ## 🚀 Focus Areas & Subject Breakdown: Analyze the study focus keyword references (Math, Machine Learning, Programming, Writing).
-5. ## 🧠 Action Plan for Next Week: 3 concrete, actionable recommendations based on this week's data to optimize sleep, focus, and productivity.
+5. ## 🧠 Action Plan for Next Period: 3 concrete, actionable recommendations based on this period's data to optimize sleep, focus, and productivity.
 
 Be professional, direct, encouraging, and analytical. Use bullet points and clean formatting. Output ONLY the raw Markdown content. Do not write any conversational text before or after.`;
 
-  const userMessage = `Here is the weekly data:
+  const userMessage = `Here is the review data:
 
 - Start Date: ${weeklyData.start}
 - End Date: ${weeklyData.end}
+- Number of Days: ${weeklyData.days.length}
 
-### Aggregated Weekly Statistics:
+### Aggregated Statistics:
 - Total Work Hours: ${weeklyData.stats.totalWork.toFixed(1)}h
 - Average Sleep Hours: ${weeklyData.stats.avgSleep.toFixed(1)}h/day
 - Total Distractions: ${weeklyData.stats.totalDistractions.toFixed(1)}h
@@ -233,10 +234,7 @@ export async function GET(request) {
 
 export async function POST(request) {
   try {
-    const { start, end } = await request.json();
-    if (!start || !end) {
-      return NextResponse.json({ error: 'Start and end dates are required' }, { status: 400 });
-    }
+    const { start, end, files: selectedFilesList } = await request.json();
 
     const config = getSettings();
     const trimmedDir = path.resolve(process.cwd(), config.trimmedLogsFolder);
@@ -248,16 +246,42 @@ export async function POST(request) {
       return NextResponse.json({ error: 'Trimmed logs directory does not exist' }, { status: 400 });
     }
 
-    // Load files within week bounds
-    const files = fs.readdirSync(trimmedDir).filter(file => {
-      if (!file.endsWith('.md')) return false;
-      const dateStr = parseFilenameToDate(file);
-      return dateStr >= start && dateStr <= end;
-    });
+    let files = [];
+    let startVal = start;
+    let endVal = end;
+
+    if (selectedFilesList && Array.isArray(selectedFilesList) && selectedFilesList.length > 0) {
+      files = selectedFilesList.filter(file => {
+        const filePath = path.join(trimmedDir, file);
+        return fs.existsSync(filePath);
+      });
+      if (files.length === 0) {
+        return NextResponse.json({ error: 'None of the selected files exist' }, { status: 400 });
+      }
+      const dates = files.map(f => parseFilenameToDate(f)).sort();
+      startVal = dates[0];
+      endVal = dates[dates.length - 1];
+    } else {
+      if (!start || !end) {
+        return NextResponse.json({ error: 'Start and end dates are required' }, { status: 400 });
+      }
+      files = fs.readdirSync(trimmedDir).filter(file => {
+        if (!file.endsWith('.md')) return false;
+        const dateStr = parseFilenameToDate(file);
+        return dateStr >= start && dateStr <= end;
+      });
+    }
 
     if (files.length === 0) {
-      return NextResponse.json({ error: 'No daily logs found in this week range' }, { status: 400 });
+      return NextResponse.json({ error: 'No daily logs found in this range' }, { status: 400 });
     }
+
+    // Sort files chronologically
+    files.sort((a, b) => {
+      const dateA = parseFilenameToDate(a);
+      const dateB = parseFilenameToDate(b);
+      return dateA.localeCompare(dateB);
+    });
 
     const days = [];
     let totalWork = 0;
@@ -343,8 +367,8 @@ export async function POST(request) {
     const avgSleep = sleepDaysCount > 0 ? totalSleep / sleepDaysCount : 0;
 
     const weeklyData = {
-      start,
-      end,
+      start: startVal,
+      end: endVal,
       stats: {
         totalWork,
         avgSleep,

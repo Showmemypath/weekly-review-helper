@@ -29,8 +29,44 @@ export default function App() {
   const [todoFiles, setTodoFiles] = useState([]);
 
   // Editor states
-  const [openTabs, setOpenTabs] = useState(['dashboard', 'multi-log', 'weekly-synthesis']);
+  const [openTabs, setOpenTabs] = useState(['dashboard', 'multi-log', 'weekly-synthesis', 'graph-view', 'sql-console']);
   const [activeTab, setActiveTab] = useState('dashboard');
+
+  // SQL Console states
+  const [sqlQuery, setSqlQuery] = useState('SELECT * FROM started_items;');
+  const [sqlResult, setSqlResult] = useState(null);
+  const [sqlError, setSqlError] = useState(null);
+  const [sqlHistory, setSqlHistory] = useState(['SELECT * FROM started_items;', 'SELECT * FROM project_backlog;']);
+  const [isSqlExecuting, setIsSqlExecuting] = useState(false);
+
+  // Wrapped Recap states
+  const [isRecapOpen, setIsRecapOpen] = useState(false);
+  const [recapData, setRecapData] = useState(null);
+  const [isGeneratingRecap, setIsGeneratingRecap] = useState(false);
+  const [currentRecapSlide, setCurrentRecapSlide] = useState(0);
+
+  // Obsidian graph states
+  const [graphNodes, setGraphNodes] = useState([]);
+  const [graphLinks, setGraphLinks] = useState([]);
+  const [hoveredGraphNode, setHoveredGraphNode] = useState(null);
+  const [draggedNodeId, setDraggedNodeId] = useState(null);
+  const [graphScale, setGraphScale] = useState(1);
+  const [graphPan, setGraphPan] = useState({ x: 0, y: 0 });
+  const [isPanning, setIsPanning] = useState(false);
+  const [panStart, setPanStart] = useState({ x: 0, y: 0 });
+  const svgRef = useRef(null);
+  const hasInitializedSynthesisFiles = useRef(false);
+
+  // Weekly view mode state
+  const [weeklyViewMode, setWeeklyViewMode] = useState('edit'); // edit or preview
+
+  // Weekly custom date ranges & file selection
+  const [useCustomRange, setUseCustomRange] = useState(false);
+  const [selectedSynthesisFiles, setSelectedSynthesisFiles] = useState([]);
+  const [isCustomDropdownOpen, setIsCustomDropdownOpen] = useState(false);
+
+  // Correlation analysis states
+  const [hoveredCorrelationPoint, setHoveredCorrelationPoint] = useState(null);
   const [activeSidebarTab, setActiveSidebarTab] = useState('explorer'); // explorer, chat, notebook, settings
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
 
@@ -61,6 +97,7 @@ export default function App() {
   const [rawLogTextContent, setRawLogTextContent] = useState(''); // Raw log file text for lightbox
 
   // Collapsible Explorer folders
+  const [isRootCollapsed, setIsRootCollapsed] = useState(false);
   const [isRawCollapsed, setIsRawCollapsed] = useState(false);
   const [isTrimmedCollapsed, setIsTrimmedCollapsed] = useState(false);
   const [isReflectionsCollapsed, setIsReflectionsCollapsed] = useState(false);
@@ -185,6 +222,19 @@ export default function App() {
     localStorage.setItem('helper_pinned_actions', JSON.stringify(pinnedActions));
   }, [pinnedActions]);
 
+  // Auto-select all files by default for synthesis when trimmed files load
+  useEffect(() => {
+    if (trimmedFiles && trimmedFiles.length > 0) {
+      if (!hasInitializedSynthesisFiles.current) {
+        setSelectedSynthesisFiles(trimmedFiles.map(f => f.name));
+        hasInitializedSynthesisFiles.current = true;
+      } else {
+        const allNames = trimmedFiles.map(f => f.name);
+        setSelectedSynthesisFiles(prev => prev.filter(name => allNames.includes(name)));
+      }
+    }
+  }, [trimmedFiles]);
+
   // Click-Outside Listener to close active dropdowns
   useEffect(() => {
     const handleClickOutside = (e) => {
@@ -194,21 +244,24 @@ export default function App() {
       if (isTabMenuOpen && !e.target.closest('.tab-bar-container') && !e.target.closest('.glass-dropdown-menu')) {
         setIsTabMenuOpen(false);
       }
+      if (isCustomDropdownOpen && !e.target.closest('.custom-select-container')) {
+        setIsCustomDropdownOpen(false);
+      }
     };
     window.addEventListener('click', handleClickOutside);
     return () => window.removeEventListener('click', handleClickOutside);
-  }, [openEllipsisFolder, isTabMenuOpen]);
+  }, [openEllipsisFolder, isTabMenuOpen, isCustomDropdownOpen]);
 
   // Bulk tab close functions
   const closeAllFileTabs = () => {
-    setOpenTabs(['dashboard', 'multi-log', 'weekly-synthesis']);
+    setOpenTabs(['dashboard', 'multi-log', 'weekly-synthesis', 'graph-view', 'sql-console']);
     setActiveTab('dashboard');
     setIsTabMenuOpen(false);
     showNotification('Closed all file tabs');
   };
 
   const closeOtherFileTabs = () => {
-    const defaults = ['dashboard', 'multi-log', 'weekly-synthesis'];
+    const defaults = ['dashboard', 'multi-log', 'weekly-synthesis', 'graph-view', 'sql-console'];
     const updated = defaults.includes(activeTab) ? defaults : [...defaults, activeTab];
     setOpenTabs(updated);
     setIsTabMenuOpen(false);
@@ -310,6 +363,10 @@ export default function App() {
     loadTodos();
     fetchWeeksList();
     if (typeof window !== 'undefined') {
+      const savedTheme = localStorage.getItem('helper_app_theme') || 'dark';
+      setAppTheme(savedTheme);
+      document.documentElement.setAttribute('data-theme', savedTheme);
+      
       const savedSize = localStorage.getItem('helper_lightbox_font_size');
       if (savedSize) {
         setLightboxFontSize(parseInt(savedSize, 10));
@@ -466,6 +523,230 @@ export default function App() {
     }
   }, [reportInsights, hasAutoEnqueued]);
 
+  // Obsidian graph initializer
+  const initializeGraph = () => {
+    if (reportInsights.length === 0) return;
+
+    // 1. Gather all dates
+    const dateNodes = reportInsights.map(d => ({
+      id: d.date,
+      label: d.date.substring(5),
+      type: 'date',
+      x: 100 + Math.random() * 600,
+      y: 100 + Math.random() * 400,
+      vx: 0,
+      vy: 0
+    }));
+
+    // 2. Gather unique habits completed in the dataset
+    const habitKeys = new Set();
+    reportInsights.forEach(d => {
+      if (d.habits) {
+        Object.keys(d.habits).forEach(k => {
+          if (d.habits[k]) habitKeys.add(k);
+        });
+      }
+    });
+
+    const habitNodes = Array.from(habitKeys).map(k => {
+      const habitDef = reportHabits.find(h => h.key === k);
+      return {
+        id: `habit-${k}`,
+        label: habitDef ? `${habitDef.icon} ${habitDef.name}` : `⭐ ${k}`,
+        type: 'habit',
+        x: 100 + Math.random() * 600,
+        y: 100 + Math.random() * 400,
+        vx: 0,
+        vy: 0
+      };
+    });
+
+    // 3. Gather unique focus areas
+    const focusKeys = new Set();
+    reportInsights.forEach(d => {
+      if (d.focusAreas) {
+        Object.keys(d.focusAreas).forEach(k => {
+          if (d.focusAreas[k] > 0) focusKeys.add(k);
+        });
+      }
+    });
+
+    const focusNodes = Array.from(focusKeys).map(k => ({
+      id: `focus-${k}`,
+      label: k.toUpperCase(),
+      type: 'focus',
+      x: 100 + Math.random() * 600,
+      y: 100 + Math.random() * 400,
+      vx: 0,
+      vy: 0
+    }));
+
+    const nodes = [...dateNodes, ...habitNodes, ...focusNodes];
+
+    // 4. Create links
+    const links = [];
+    reportInsights.forEach(d => {
+      if (d.habits) {
+        Object.keys(d.habits).forEach(k => {
+          if (d.habits[k]) {
+            links.push({ source: d.date, target: `habit-${k}` });
+          }
+        });
+      }
+      if (d.focusAreas) {
+        Object.keys(d.focusAreas).forEach(k => {
+          if (d.focusAreas[k] > 0) {
+            links.push({ source: d.date, target: `focus-${k}` });
+          }
+        });
+      }
+    });
+
+    setGraphNodes(nodes);
+    setGraphLinks(links);
+  };
+
+  useEffect(() => {
+    if (activeTab === 'graph-view') {
+      initializeGraph();
+    }
+  }, [activeTab, reportInsights, reportHabits]);
+
+  // Physics simulation loop
+  useEffect(() => {
+    if (activeTab !== 'graph-view' || graphNodes.length === 0) return;
+
+    let animId;
+    let localNodes = JSON.parse(JSON.stringify(graphNodes));
+    const center = { x: 400, y: 300 };
+
+    const tick = () => {
+      // Repulsion force
+      for (let i = 0; i < localNodes.length; i++) {
+        const nodeA = localNodes[i];
+        for (let j = i + 1; j < localNodes.length; j++) {
+          const nodeB = localNodes[j];
+          const dx = nodeB.x - nodeA.x;
+          const dy = nodeB.y - nodeA.y;
+          const distSq = dx * dx + dy * dy + 0.01;
+          const dist = Math.sqrt(distSq);
+          
+          if (dist < 250) {
+            const repForce = 80 / distSq;
+            const fx = (dx / dist) * repForce;
+            const fy = (dy / dist) * repForce;
+            
+            nodeA.vx -= fx;
+            nodeA.vy -= fy;
+            nodeB.vx += fx;
+            nodeB.vy += fy;
+          }
+        }
+      }
+
+      // Attraction force along links
+      graphLinks.forEach(link => {
+        const sourceNode = localNodes.find(n => n.id === link.source);
+        const targetNode = localNodes.find(n => n.id === link.target);
+        if (sourceNode && targetNode) {
+          const dx = targetNode.x - sourceNode.x;
+          const dy = targetNode.y - sourceNode.y;
+          const dist = Math.sqrt(dx * dx + dy * dy) || 0.01;
+          const restLength = 120;
+          const k = 0.04;
+          const force = k * (dist - restLength);
+          const fx = (dx / dist) * force;
+          const fy = (dy / dist) * force;
+
+          sourceNode.vx += fx;
+          sourceNode.vy += fy;
+          targetNode.vx -= fx;
+          targetNode.vy -= fy;
+        }
+      });
+
+      // Gravity pull to center
+      localNodes.forEach(node => {
+        const dx = center.x - node.x;
+        const dy = center.y - node.y;
+        const centerPull = 0.005;
+        node.vx += dx * centerPull;
+        node.vy += dy * centerPull;
+      });
+
+      // Update positions with damping
+      localNodes.forEach(node => {
+        // If it's the node currently being dragged, don't update from physics velocity
+        if (node.id !== draggedNodeId) {
+          node.x += node.vx;
+          node.y += node.vy;
+          node.vx *= 0.85;
+          node.vy *= 0.85;
+        }
+
+        // Bound to container
+        node.x = Math.max(20, Math.min(780, node.x));
+        node.y = Math.max(20, Math.min(580, node.y));
+      });
+
+      setGraphNodes([...localNodes]);
+      animId = requestAnimationFrame(tick);
+    };
+
+    animId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(animId);
+  }, [activeTab, graphLinks.length, draggedNodeId]);
+
+  const handleSvgWheel = (e) => {
+    e.preventDefault();
+    const zoomFactor = 1.1;
+    let nextScale = graphScale;
+    if (e.deltaY < 0) {
+      nextScale = Math.min(4, graphScale * zoomFactor);
+    } else {
+      nextScale = Math.max(0.2, graphScale / zoomFactor);
+    }
+    setGraphScale(nextScale);
+  };
+
+  const handleSvgMouseDown = (e) => {
+    const isBackground = e.target.tagName === 'svg' || e.target.tagName === 'line';
+    if (isBackground) {
+      setIsPanning(true);
+      setPanStart({ x: e.clientX - graphPan.x, y: e.clientY - graphPan.y });
+    }
+  };
+
+  const handleSvgMouseMove = (e) => {
+    if (isPanning) {
+      setGraphPan({
+        x: e.clientX - panStart.x,
+        y: e.clientY - panStart.y
+      });
+    } else if (draggedNodeId && svgRef.current) {
+      const rect = svgRef.current.getBoundingClientRect();
+      const relativeX = e.clientX - rect.left;
+      const relativeY = e.clientY - rect.top;
+      
+      const scaleX = 800 / rect.width;
+      const scaleY = 600 / rect.height;
+      const mouseX = (relativeX * scaleX - graphPan.x) / graphScale;
+      const mouseY = (relativeY * scaleY - graphPan.y) / graphScale;
+
+      setGraphNodes(prev => prev.map(n => {
+        if (n.id === draggedNodeId) {
+          return { ...n, x: mouseX, y: mouseY, vx: 0, vy: 0 };
+        }
+        return n;
+      }));
+    }
+  };
+
+  const handleSvgMouseUp = () => {
+    setIsPanning(false);
+    setDraggedNodeId(null);
+  };
+
   const loadAllDirectories = async () => {
     fetchFolderFiles('rawLogsFolder', setRawFiles);
     fetchFolderFiles('trimmedLogsFolder', setTrimmedFiles);
@@ -488,10 +769,36 @@ export default function App() {
 
   const saveSettings = async (updated) => {
     try {
+      const active = updated.activeProfile || 'default';
+      const updatedProfiles = {
+        ...(updated.profiles || { default: {} }),
+        [active]: {
+          rawLogsFolder: updated.rawLogsFolder,
+          trimmedLogsFolder: updated.trimmedLogsFolder,
+          reflectionsFolder: updated.reflectionsFolder,
+          todosFolder: updated.todosFolder,
+          aiProvider: updated.aiProvider,
+          geminiApiKey: updated.geminiApiKey,
+          geminiModel: updated.geminiModel,
+          openaiApiKey: updated.openaiApiKey,
+          openaiModel: updated.openaiModel,
+          ollamaUrl: updated.ollamaUrl,
+          ollamaModel: updated.ollamaModel,
+          sarvamApiKey: updated.sarvamApiKey,
+          sarvamUrl: updated.sarvamUrl,
+          ragMode: updated.ragMode
+        }
+      };
+
+      const toSend = {
+        ...updated,
+        profiles: updatedProfiles
+      };
+
       const res = await fetch('/api/settings', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(updated)
+        body: JSON.stringify(toSend)
       });
       const data = await res.json();
       if (data.success) {
@@ -613,16 +920,87 @@ export default function App() {
     }
   };
 
+  const parseFilenameToDate = (fileName) => {
+    const name = fileName.replace(/^d_/, '').replace(/\.md$/, '').trim();
+    const ymdMatch = name.match(/^(\d{4})[-_](\d{1,2})[-_](\d{1,2})/);
+    if (ymdMatch) {
+      const y = ymdMatch[1];
+      const m = String(parseInt(ymdMatch[2], 10)).padStart(2, '0');
+      const d = String(parseInt(ymdMatch[3], 10)).padStart(2, '0');
+      return `${y}-${m}-${d}`;
+    }
+
+    const monthMap = {
+      january: '01', february: '02', march: '03', april: '04', may: '05', june: '06',
+      july: '07', august: '08', september: '09', october: '10', november: '11', december: '12',
+      jan: '01', feb: '02', mar: '03', apr: '04', jun: '06', jul: '07', aug: '08', sep: '09', oct: '10', nov: '11', dec: '12'
+    };
+
+    const monthDayMatch = name.match(/^([a-zA-Z]+)\s+(\d+)/);
+    if (monthDayMatch) {
+      const mName = monthDayMatch[1].toLowerCase();
+      const day = monthDayMatch[2];
+      if (mName in monthMap) {
+        const m = monthMap[mName];
+        const d = String(parseInt(day, 10)).padStart(2, '0');
+        const yearMatch = name.match(/\b(20\d{2})\b/);
+        const y = yearMatch ? yearMatch[1] : '2026';
+        return `${y}-${m}-${d}`;
+      }
+    }
+    return name.replace(/\s+/g, '-').replace(/[^a-zA-Z0-9-]/g, '');
+  };
+
+  const updateCustomReportFileName = (filesList) => {
+    if (!filesList || filesList.length === 0) {
+      setWeeklySaveFileName('synthesis_report_empty.md');
+      return;
+    }
+    
+    const allNames = trimmedFiles.map(f => f.name);
+    const isAllSelected = allNames.length > 0 && allNames.every(name => filesList.includes(name));
+    
+    if (isAllSelected) {
+      setWeeklySaveFileName('synthesis_report_all.md');
+      return;
+    }
+
+    // Find min and max dates
+    const dates = filesList.map(f => parseFilenameToDate(f)).filter(d => d).sort();
+    if (dates.length === 0) {
+      setWeeklySaveFileName('synthesis_report_custom.md');
+      return;
+    }
+    const minDate = dates[0].replace(/-/g, '_');
+    const maxDate = dates[dates.length - 1].replace(/-/g, '_');
+    
+    if (minDate === maxDate) {
+      setWeeklySaveFileName(`synthesis_report_${minDate}.md`);
+    } else {
+      setWeeklySaveFileName(`synthesis_report_${minDate}_to_${maxDate}.md`);
+    }
+  };
+
   const generateWeeklyReport = async () => {
-    if (!selectedWeek) return;
-    const [start, end] = selectedWeek.split('|');
+    let start, end, filesToSend;
+    if (useCustomRange) {
+      if (selectedSynthesisFiles.length === 0) {
+        showNotification('Please select at least one file for synthesis', 'warning');
+        return;
+      }
+      filesToSend = selectedSynthesisFiles;
+    } else {
+      if (!selectedWeek) return;
+      [start, end] = selectedWeek.split('|');
+    }
+
     setIsGeneratingWeekly(true);
-    showNotification('Aggregating weekly logs and calling AI synthesis...', 'info');
+    showNotification('Aggregating logs and calling AI synthesis...', 'info');
     try {
       const res = await fetch('/api/report/weekly', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ start, end })
+        body: JSON.stringify({ start, end, files: filesToSend })
       });
       const data = await res.json();
       if (data.error) {
@@ -630,10 +1008,10 @@ export default function App() {
       }
       setWeeklyReport(data.report);
       setWeeklyStats(data.stats);
-      showNotification('Weekly AI Synthesis generated successfully!', 'success');
+      showNotification('AI Synthesis report generated successfully!', 'success');
     } catch (err) {
-      showNotification(`AI weekly synthesis failed: ${err.message}`, 'error');
-      alert(`Weekly Synthesis Failed!\n\nReason: ${err.message}`);
+      showNotification(`AI synthesis failed: ${err.message}`, 'error');
+      alert(`Synthesis Failed!\n\nReason: ${err.message}`);
     } finally {
       setIsGeneratingWeekly(false);
     }
@@ -663,6 +1041,79 @@ export default function App() {
       }
     } catch (err) {
       showNotification('Error saving report: ' + err.message, 'error');
+    }
+  };
+
+  const executeSqlQuery = async (queryToRun = sqlQuery) => {
+    if (!queryToRun.trim()) {
+      showNotification('SQL query is empty', 'warning');
+      return;
+    }
+    setIsSqlExecuting(true);
+    setSqlError(null);
+    setSqlResult(null);
+    try {
+      const res = await fetch('/api/db/query', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query: queryToRun })
+      });
+      const data = await res.json();
+      if (!res.ok || data.error) {
+        throw new Error(data.error || 'Failed to execute query');
+      }
+      setSqlResult(data);
+      // Append to history if it's not already the most recent query in history
+      setSqlHistory(prev => {
+        if (prev[0] === queryToRun) return prev;
+        return [queryToRun, ...prev.filter(q => q !== queryToRun)].slice(0, 10);
+      });
+      showNotification('SQL executed successfully', 'success');
+    } catch (err) {
+      setSqlError(err.message);
+      showNotification('SQL error: ' + err.message, 'error');
+    } finally {
+      setIsSqlExecuting(false);
+    }
+  };
+
+  const generateWrappedRecap = async () => {
+    let start, end, filesToSend;
+    if (useCustomRange) {
+      if (selectedSynthesisFiles.length === 0) {
+        showNotification('Please select at least one file for recap', 'warning');
+        return;
+      }
+      filesToSend = selectedSynthesisFiles;
+    } else {
+      if (!selectedWeek) {
+        showNotification('Please select a week for the recap', 'warning');
+        return;
+      }
+      [start, end] = selectedWeek.split('|');
+    }
+
+    setIsGeneratingRecap(true);
+    showNotification('Creating your Wrapped performance story...', 'info');
+    try {
+      const res = await fetch('/api/report/weekly/recap', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ start, end, files: filesToSend })
+      });
+      const data = await res.json();
+      if (data.error) {
+        throw new Error(data.error);
+      }
+      setRecapData(data);
+      setCurrentRecapSlide(0);
+      setIsRecapOpen(true);
+      showNotification('Your review Wrapped is ready! ✨', 'success');
+    } catch (err) {
+      showNotification(`Wrapped generation failed: ${err.message}`, 'error');
+      alert(`Recap Failed!\n\nReason: ${err.message}`);
+    } finally {
+      setIsGeneratingRecap(false);
     }
   };
 
@@ -1291,10 +1742,43 @@ export default function App() {
     });
   };
 
+  const changeTheme = (theme) => {
+    setAppTheme(theme);
+    document.documentElement.setAttribute('data-theme', theme);
+    localStorage.setItem('helper_app_theme', theme);
+  };
+
   const toggleAppTheme = () => {
-    const nextTheme = appTheme === 'dark' ? 'light' : 'dark';
-    setAppTheme(nextTheme);
-    document.documentElement.setAttribute('data-theme', nextTheme);
+    const themes = ['dark', 'light', 'oled', 'cyberpunk', 'forest'];
+    const currentIndex = themes.indexOf(appTheme);
+    const nextTheme = themes[currentIndex === -1 ? 0 : (currentIndex + 1) % themes.length];
+    changeTheme(nextTheme);
+  };
+
+  const renderMarkdown = (md) => {
+    if (!md) return '';
+    let html = md
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/^### (.*$)/gim, '<h3 style="color:var(--text-white);margin:16px 0 8px 0;font-size:15px;font-weight:600">$1</h3>')
+      .replace(/^## (.*$)/gim, '<h2 style="color:var(--text-white);margin:20px 0 10px 0;font-size:18px;font-weight:600;border-bottom:1px solid var(--border-color);padding-bottom:4px">$1</h2>')
+      .replace(/^# (.*$)/gim, '<h1 style="color:var(--text-white);margin:24px 0 12px 0;font-size:22px;font-weight:700">$1</h1>')
+      .replace(/\*\*(.*?)\*\*/g, '<strong style="color:var(--text-white)">$1</strong>')
+      .replace(/\*(.*?)\*/g, '<em>$1</em>')
+      .replace(/^\s*-\s*\[x\]\s*(.*$)/gim, '<div style="display:flex;align-items:center;gap:6px;margin:4px 0"><i class="fas fa-check-circle" style="color:#10b981;font-size:12px"></i><span style="text-decoration:line-through;color:var(--text-muted)">$1</span></div>')
+      .replace(/^\s*-\s*\[\s*\]\s*(.*$)/gim, '<div style="display:flex;align-items:center;gap:6px;margin:4px 0"><i class="far fa-circle" style="color:var(--text-muted);font-size:12px"></i><span>$1</span></div>')
+      .replace(/^\s*-\s*(?!\[[ x]\])(.*$)/gim, '<li style="margin-left:16px;margin-bottom:4px">$1</li>')
+      .replace(/```([\s\S]*?)```/g, '<pre style="background-color:var(--bg-sidebar);border:1px solid var(--border-color);font-family:var(--font-mono);border-radius:6px;padding:12px;font-size:12.5px;margin:12px 0;overflow-x:auto;white-space:pre">$1</pre>')
+      .replace(/`(.*?)`/g, '<code style="background-color:var(--bg-sidebar);border:1px solid var(--border-color);padding:2px 4px;border-radius:3px;font-family:var(--font-mono);font-size:12px;color:var(--accent-color)">$1</code>')
+      .replace(/^\s*---\s*$/gim, '<hr style="border:none;border-top:1px solid var(--border-color);margin:16px 0" />')
+      .split('\n').map(line => {
+        if (line.trim().startsWith('<h') || line.trim().startsWith('<li') || line.trim().startsWith('<div') || line.trim().startsWith('<pre') || line.trim().startsWith('<hr') || line.trim() === '') {
+          return line;
+        }
+        return `<p style="margin-bottom:8px;line-height:1.6">${line}</p>`;
+      }).join('\n');
+    return html;
   };
 
   const renderFolderActionButton = (actionId, folderKey, filesList) => {
@@ -1455,14 +1939,16 @@ export default function App() {
         <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'flex', alignItems: 'center', gap: '5px', color: textColor }}>
           <i className="far fa-file-alt" style={{ fontSize: '11px', opacity: 0.5, color: isTodoEmpty ? '#f59e0b' : 'inherit' }}></i> {file.name}
         </div>
-        <button 
-          onClick={(e) => deleteFileFromFolder(folderKey, file.name, e)} 
-          style={{ background: 'transparent', border: 'none', color: '#ef4444', cursor: 'pointer', fontSize: '11px', padding: '2px' }} 
-          className="delete-btn" 
-          title="Delete"
-        >
-          <i className="fas fa-trash-alt"></i>
-        </button>
+        {folderKey !== 'root' && (
+          <button 
+            onClick={(e) => deleteFileFromFolder(folderKey, file.name, e)} 
+            style={{ background: 'transparent', border: 'none', color: '#ef4444', cursor: 'pointer', fontSize: '11px', padding: '2px' }} 
+            className="delete-btn" 
+            title="Delete"
+          >
+            <i className="fas fa-trash-alt"></i>
+          </button>
+        )}
       </div>
     );
   };
@@ -2208,6 +2694,27 @@ export default function App() {
               </div>
               <div className="sidebar-content" style={{ padding: '10px 14px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
                 
+                {/* ── Root References ── */}
+                <div>
+                  <div className="folder-header-container" style={{ display: 'flex', alignItems: 'center', marginBottom: '2px', position: 'relative' }}>
+                    <div
+                      onClick={() => setIsRootCollapsed(!isRootCollapsed)}
+                      style={{ display: 'flex', alignItems: 'center', gap: '5px', flexGrow: 1, cursor: 'pointer', padding: '3px 0', userSelect: 'none' }}
+                    >
+                      <i className={`fas ${isRootCollapsed ? 'fa-chevron-right' : 'fa-chevron-down'}`} style={{ fontSize: '9px', width: '10px', color: 'var(--text-muted)' }}></i>
+                      <i className={`fas ${isRootCollapsed ? 'fa-folder' : 'fa-folder-open'}`} style={{ fontSize: '12px', color: 'var(--text-main)', opacity: 0.85 }}></i>
+                      <span style={{ fontSize: '11px', fontWeight: '600', color: 'var(--text-white)', opacity: 0.85, letterSpacing: '0.04em', textTransform: 'uppercase' }}>Root References</span>
+                      <span style={{ fontSize: '10px', color: 'var(--text-muted)', opacity: 0.7 }}>(2)</span>
+                    </div>
+                  </div>
+                  {!isRootCollapsed && (
+                    <div style={{ display: 'flex', flexDirection: 'column', paddingLeft: '16px' }}>
+                      {renderFolderFileItem('root', { name: 'goals_and_milestones.md' })}
+                      {renderFolderFileItem('root', { name: 'daily_log_template.md' })}
+                    </div>
+                  )}
+                </div>
+
                 {/* ── Raw Logs ── */}
                 <div>
                   <div className="folder-header-container" style={{ display: 'flex', alignItems: 'center', marginBottom: '2px', position: 'relative' }}>
@@ -2573,6 +3080,86 @@ export default function App() {
             <div style={{ padding: '12px 16px', display: 'flex', flexDirection: 'column', gap: '14px', height: '100%', overflowY: 'auto' }}>
               <span style={{ fontSize: '11px', fontWeight: '600', textTransform: 'uppercase', letterSpacing: '0.8px', color: 'var(--text-muted)', marginBottom: '4px' }}>App Settings</span>
               
+              {/* Workspace Profiles Section */}
+              <div className="settings-group" style={{ borderBottom: '1px solid var(--border-color)', paddingBottom: '14px', marginBottom: '4px' }}>
+                <span className="settings-label">Workspace Profile</span>
+                <div style={{ display: 'flex', gap: '8px', marginTop: '4px' }}>
+                  <select 
+                    className="settings-input" 
+                    style={{ flex: 1 }} 
+                    value={settings.activeProfile || 'default'} 
+                    onChange={async (e) => {
+                      const nextProfileName = e.target.value;
+                      const updated = {
+                        ...settings,
+                        activeProfile: nextProfileName,
+                        ...(settings.profiles && settings.profiles[nextProfileName] ? settings.profiles[nextProfileName] : {})
+                      };
+                      await saveSettings(updated);
+                    }}
+                  >
+                    {Object.keys(settings.profiles || { default: {} }).map(name => (
+                      <option key={name} value={name}>{name}</option>
+                    ))}
+                  </select>
+                  <button 
+                    className="settings-btn" 
+                    style={{ padding: '0 10px', display: 'flex', alignItems: 'center', justifyContent: 'center' }} 
+                    title="Create New Profile"
+                    onClick={async () => {
+                      const name = prompt("Enter new profile name:");
+                      if (!name) return;
+                      const normalized = name.trim().toLowerCase().replace(/[^a-z0-9]/g, '_');
+                      if (!normalized) return;
+                      if (settings.profiles && settings.profiles[normalized]) {
+                        alert('Profile already exists.');
+                        return;
+                      }
+                      
+                      const newProfiles = {
+                        ...(settings.profiles || {}),
+                        [normalized]: {
+                          rawLogsFolder: settings.rawLogsFolder || "./raw_logs",
+                          trimmedLogsFolder: settings.trimmedLogsFolder || "./trimmed_logs",
+                          reflectionsFolder: settings.reflectionsFolder || "./reflections",
+                          todosFolder: settings.todosFolder || "./todos",
+                          aiProvider: settings.aiProvider || "Gemini",
+                          geminiApiKey: settings.geminiApiKey || "",
+                          geminiModel: settings.geminiModel || "gemini-2.5-flash",
+                          openaiApiKey: settings.openaiApiKey || "",
+                          openaiModel: settings.openaiModel || "gpt-4o-mini",
+                          ollamaUrl: settings.ollamaUrl || "http://localhost:11434",
+                          ollamaModel: settings.ollamaModel || "llama3",
+                          sarvamApiKey: settings.sarvamApiKey || "",
+                          sarvamUrl: settings.sarvamUrl || "https://api.sarvam.ai",
+                          ragMode: settings.ragMode || "full_file"
+                        }
+                      };
+                      const updated = {
+                        ...settings,
+                        profiles: newProfiles,
+                        activeProfile: normalized
+                      };
+                      await saveSettings(updated);
+                    }}
+                  >
+                    <i className="fas fa-plus"></i>
+                  </button>
+                </div>
+              </div>
+
+              {/* Theme Selection */}
+              <div className="settings-group" style={{ borderBottom: '1px solid var(--border-color)', paddingBottom: '14px', marginBottom: '4px' }}>
+                <span className="settings-label">App Theme Preset</span>
+                <select className="settings-input" style={{ marginTop: '4px' }} value={appTheme} onChange={(e) => changeTheme(e.target.value)}>
+                  <option value="dark">Dark Theme (Default)</option>
+                  <option value="light">Light Theme</option>
+                  <option value="oled">OLED Black</option>
+                  <option value="cyberpunk">Cyberpunk Neon</option>
+                  <option value="forest">Forest Green</option>
+                </select>
+              </div>
+              
               <div className="settings-group">
                 <span className="settings-label">Raw Logs Folder</span>
                 <input type="text" className="settings-input" value={settings.rawLogsFolder} onChange={(e) => setSettings({...settings, rawLogsFolder: e.target.value})} />
@@ -2661,6 +3248,75 @@ export default function App() {
               )}
 
               <button className="settings-btn" onClick={() => saveSettings(settings)}>Save Config</button>
+
+              {/* Cost Analyzer Widget */}
+              <div style={{
+                marginTop: '16px',
+                padding: '12px',
+                backgroundColor: 'rgba(255, 255, 255, 0.03)',
+                border: '1px solid var(--border-color)',
+                borderRadius: '6px',
+                fontSize: '12px'
+              }}>
+                <span style={{ fontWeight: 'bold', color: 'var(--text-white)', display: 'block', marginBottom: '8px' }}>
+                  <i className="fas fa-calculator" style={{ marginRight: '6px' }}></i> AI Cost & Token Analyzer
+                </span>
+                {(() => {
+                  const totalBytes = trimmedFiles.reduce((acc, f) => acc + (f.size || 0), 0) || rawFiles.reduce((acc, f) => acc + (f.size || 0), 0) || 0;
+                  const estTokens = Math.ceil(totalBytes / 4);
+                  
+                  const fileCount = trimmedFiles.length || rawFiles.length || 0;
+                  const promptOverhead = fileCount * 2000; 
+                  const totalEstTokens = estTokens + promptOverhead;
+                  
+                  let ratePerMillion = 0;
+                  let providerName = settings.aiProvider;
+                  let modelName = "";
+                  
+                  if (settings.aiProvider === 'Gemini') {
+                    ratePerMillion = 0.075;
+                    modelName = settings.geminiModel || 'gemini-2.5-flash';
+                  } else if (settings.aiProvider === 'OpenAI') {
+                    ratePerMillion = 0.150;
+                    modelName = settings.openaiModel || 'gpt-4o-mini';
+                  } else if (settings.aiProvider === 'Ollama') {
+                    ratePerMillion = 0.0;
+                    modelName = settings.ollamaModel || 'local';
+                  } else {
+                    ratePerMillion = 1.0;
+                    modelName = 'External API';
+                  }
+                  
+                  const estCost = (totalEstTokens / 1000000) * ratePerMillion;
+                  
+                  return (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', color: 'var(--text-muted)' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                        <span>Provider / Model:</span>
+                        <span style={{ color: 'var(--text-white)', fontFamily: 'var(--font-mono)' }}>{providerName} ({modelName})</span>
+                      </div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                        <span>Analyzed Logs:</span>
+                        <span style={{ color: 'var(--text-white)', fontFamily: 'var(--font-mono)' }}>{fileCount} files</span>
+                      </div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                        <span>Estimated Tokens:</span>
+                        <span style={{ color: 'var(--text-white)', fontFamily: 'var(--font-mono)' }}>{totalEstTokens.toLocaleString()} tokens</span>
+                      </div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', borderTop: '1px solid rgba(255,255,255,0.05)', paddingTop: '6px', marginTop: '2px' }}>
+                        <span>Estimated Cost:</span>
+                        <span style={{ 
+                          color: estCost > 0 ? '#10b981' : 'var(--text-white)', 
+                          fontWeight: 'bold',
+                          fontFamily: 'var(--font-mono)'
+                        }}>
+                          {estCost > 0 ? `$${estCost.toFixed(5)}` : 'FREE'}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })()}
+              </div>
             </div>
           )}
 
@@ -2718,6 +3374,9 @@ export default function App() {
                 } else if (tabId === 'weekly-synthesis') {
                   tabName = 'Weekly Synthesis';
                   icon = 'fa-brain';
+                } else if (tabId === 'graph-view') {
+                  tabName = 'Interactive Graph';
+                  icon = 'fa-project-diagram';
                 } else {
                   const parts = tabId.split(':');
                   tabName = parts[1];
@@ -2738,7 +3397,7 @@ export default function App() {
                   >
                     <i className={`fas ${icon}`} style={{ fontSize: '11px' }}></i>
                     <span>{tabName}</span>
-                    {tabId !== 'dashboard' && tabId !== 'multi-log' && tabId !== 'weekly-synthesis' && (
+                    {tabId !== 'dashboard' && tabId !== 'multi-log' && tabId !== 'weekly-synthesis' && tabId !== 'graph-view' && (
                       <span className="tab-close" onClick={(e) => closeTab(tabId, e)}>
                         <i className="fas fa-times"></i>
                       </span>
@@ -2780,6 +3439,7 @@ export default function App() {
                       if (tabId === 'dashboard') { name = 'Dashboard'; isSpecial = true; }
                       else if (tabId === 'multi-log') { name = 'Multi-Log Viewer'; isSpecial = true; }
                       else if (tabId === 'weekly-synthesis') { name = 'Weekly Synthesis'; isSpecial = true; }
+                      else if (tabId === 'graph-view') { name = 'Interactive Graph'; isSpecial = true; }
                       else { name = tabId.split(':')[1]; }
 
                       return (
@@ -3528,6 +4188,144 @@ export default function App() {
                     </div>
                   )}
 
+                  {/* WIDGET: Interactive Correlation Analysis */}
+                  {reportWidgets.find(w => w.id === 'correlationWidget')?.visible && (
+                    <div style={{ 
+                      backgroundColor: 'var(--card-bg)', 
+                      border: '1px solid var(--border-color)', 
+                      borderRadius: '10px', 
+                      padding: '18px', 
+                      display: 'flex', 
+                      flexDirection: 'column', 
+                      gap: '14px', 
+                      boxShadow: '0 4px 10px rgba(0,0,0,0.1)', 
+                      gridColumn: 'span 2' 
+                    }}>
+                      <span style={{ fontSize: '13px', fontWeight: 'bold', color: 'var(--text-white)', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        <i className="fas fa-chart-line" style={{ color: '#10b981' }}></i> Interactive Correlation: Sleep vs. Work Hours
+                      </span>
+                      {(() => {
+                        const validPoints = reportInsights
+                          .filter(d => d.timeAllocation && d.timeAllocation.sleep > 0 && d.timeAllocation.work > 0)
+                          .map(d => ({
+                            date: d.date,
+                            sleep: d.timeAllocation.sleep,
+                            work: d.timeAllocation.work
+                          }));
+
+                        if (validPoints.length === 0) {
+                          return (
+                            <div style={{ textAlign: 'center', padding: '40px 0', color: 'var(--text-muted)', fontSize: '12.5px' }}>
+                              Not enough data points with sleep & work hours tracked. Trim and analyze more logs!
+                            </div>
+                          );
+                        }
+
+                        const paddingLeft = 40;
+                        const paddingRight = 20;
+                        const paddingTop = 20;
+                        const paddingBottom = 40;
+                        const svgWidth = 600;
+                        const svgHeight = 250;
+                        const plotWidth = svgWidth - paddingLeft - paddingRight;
+                        const plotHeight = svgHeight - paddingTop - paddingBottom;
+                        const maxSleep = 12;
+                        const maxWork = 16;
+
+                        return (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', position: 'relative' }}>
+                            <div style={{ position: 'relative' }}>
+                              <svg viewBox={`0 0 ${svgWidth} ${svgHeight}`} style={{ width: '100%', height: 'auto', display: 'block' }}>
+                                {/* Grid Lines & Ticks */}
+                                {Array.from({ length: 7 }).map((_, i) => {
+                                  const sleepVal = i * 2;
+                                  const x = paddingLeft + (sleepVal / maxSleep) * plotWidth;
+                                  return (
+                                    <g key={`x-${sleepVal}`}>
+                                      <line x1={x} y1={paddingTop} x2={x} y2={svgHeight - paddingBottom} stroke="var(--border-color)" strokeDasharray="3 3" />
+                                      <text x={x} y={svgHeight - paddingBottom + 16} fill="var(--text-muted)" fontSize="9" textAnchor="middle">{sleepVal}h</text>
+                                    </g>
+                                  );
+                                })}
+                                {Array.from({ length: 9 }).map((_, i) => {
+                                  const workVal = i * 2;
+                                  const y = paddingTop + (1 - workVal / maxWork) * plotHeight;
+                                  return (
+                                    <g key={`y-${workVal}`}>
+                                      <line x1={paddingLeft} y1={y} x2={svgWidth - paddingRight} y2={y} stroke="var(--border-color)" strokeDasharray="3 3" />
+                                      <text x={paddingLeft - 8} y={y + 3} fill="var(--text-muted)" fontSize="9" textAnchor="end">{workVal}h</text>
+                                    </g>
+                                  );
+                                })}
+
+                                {/* Axes */}
+                                <line x1={paddingLeft} y1={paddingTop} x2={paddingLeft} y2={svgHeight - paddingBottom} stroke="var(--text-muted)" />
+                                <line x1={paddingLeft} y1={svgHeight - paddingBottom} x2={svgWidth - paddingRight} y2={svgHeight - paddingBottom} stroke="var(--text-muted)" />
+
+                                {/* Axis Labels */}
+                                <text x={paddingLeft + plotWidth / 2} y={svgHeight - 6} fill="var(--text-white)" fontSize="10" textAnchor="middle" fontWeight="bold">Sleep Duration (Hours)</text>
+                                <text x={12} y={paddingTop + plotHeight / 2} fill="var(--text-white)" fontSize="10" textAnchor="middle" fontWeight="bold" transform={`rotate(-90 12 ${paddingTop + plotHeight / 2})`}>Work / Study (Hours)</text>
+
+                                {/* Scatter Points */}
+                                {validPoints.map((pt, idx) => {
+                                  const cx = paddingLeft + (pt.sleep / maxSleep) * plotWidth;
+                                  const cy = paddingTop + (1 - pt.work / maxWork) * plotHeight;
+                                  const isHovered = hoveredCorrelationPoint && hoveredCorrelationPoint.date === pt.date;
+
+                                  return (
+                                    <circle
+                                      key={`${pt.date}-${idx}`}
+                                      cx={cx}
+                                      cy={cy}
+                                      r={isHovered ? 8 : 5}
+                                      fill={isHovered ? 'var(--border-active)' : 'var(--accent-color)'}
+                                      stroke="var(--bg-main)"
+                                      strokeWidth="1.5"
+                                      style={{ cursor: 'pointer', transition: 'all 0.15s ease' }}
+                                      onMouseEnter={() => setHoveredCorrelationPoint(pt)}
+                                      onMouseLeave={() => setHoveredCorrelationPoint(null)}
+                                    />
+                                  );
+                                })}
+                              </svg>
+
+                              {/* Hover Tooltip */}
+                              {hoveredCorrelationPoint && (() => {
+                                const cx = paddingLeft + (hoveredCorrelationPoint.sleep / maxSleep) * plotWidth;
+                                const cy = paddingTop + (1 - hoveredCorrelationPoint.work / maxWork) * plotHeight;
+                                return (
+                                  <div style={{
+                                    position: 'absolute',
+                                    left: `${(cx / svgWidth) * 100}%`,
+                                    top: `${(cy / svgHeight) * 100}%`,
+                                    transform: 'translate(-50%, -110%)',
+                                    backgroundColor: 'var(--bg-sidebar)',
+                                    border: '1px solid var(--border-color)',
+                                    borderRadius: '4px',
+                                    padding: '6px 10px',
+                                    boxShadow: '0 4px 8px rgba(0,0,0,0.3)',
+                                    zIndex: 20,
+                                    pointerEvents: 'none',
+                                    fontSize: '11px',
+                                    whiteSpace: 'nowrap',
+                                    color: 'var(--text-white)'
+                                  }}>
+                                    <div style={{ fontWeight: 'bold', color: 'var(--accent-color)' }}>{hoveredCorrelationPoint.date}</div>
+                                    <div>Sleep: <span style={{ fontFamily: 'var(--font-mono)' }}>{hoveredCorrelationPoint.sleep} hrs</span></div>
+                                    <div>Work: <span style={{ fontFamily: 'var(--font-mono)' }}>{hoveredCorrelationPoint.work} hrs</span></div>
+                                  </div>
+                                );
+                              })()}
+                            </div>
+                            <div style={{ fontSize: '11px', color: 'var(--text-muted)', textAlign: 'center' }}>
+                              Hover over any data point to view date and details.
+                            </div>
+                          </div>
+                        );
+                      })()}
+                    </div>
+                  )}
+
                 </div>
 
               </div>
@@ -3586,28 +4384,199 @@ export default function App() {
                     <p style={{ color: 'var(--text-muted)', fontSize: '13px' }}>Aggregate daily insights into a professional weekly synthesis report</p>
                   </div>
                   
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                    <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>Select Week:</span>
-                    <select
-                      value={selectedWeek}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setSelectedWeek(val);
-                        if (val) {
-                          const [_, end] = val.split('|');
-                          setWeeklySaveFileName(`weekly_synthesis_${end.replace(/-/g, '_')}.md`);
-                        }
-                      }}
-                      style={{ backgroundColor: 'var(--bg-input)', border: '1px solid var(--border-color)', color: 'var(--text-white)', fontSize: '12px', padding: '6px 12px', borderRadius: '4px', outline: 'none' }}
-                    >
-                      {weeksList.map(w => (
-                        <option key={`${w.start}|${w.end}`} value={`${w.start}|${w.end}`}>{w.label}</option>
-                      ))}
-                    </select>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+                    {/* Toggle Buttons */}
+                    <div style={{ display: 'flex', backgroundColor: 'var(--bg-input)', padding: '2px', borderRadius: '6px', border: '1px solid var(--border-color)' }}>
+                      <button
+                        onClick={() => {
+                          setUseCustomRange(false);
+                          if (selectedWeek) {
+                            const [_, end] = selectedWeek.split('|');
+                            setWeeklySaveFileName(`weekly_synthesis_${end.replace(/-/g, '_')}.md`);
+                          }
+                        }}
+                        style={{
+                          padding: '4px 10px',
+                          fontSize: '11px',
+                          border: 'none',
+                          borderRadius: '4px',
+                          backgroundColor: !useCustomRange ? 'var(--accent-color)' : 'transparent',
+                          color: !useCustomRange ? '#ffffff' : 'var(--text-muted)',
+                          cursor: 'pointer',
+                          fontWeight: 'bold',
+                          transition: 'all 0.2s ease'
+                        }}
+                      >
+                        Preset Weeks
+                      </button>
+                      <button
+                        onClick={() => {
+                          setUseCustomRange(true);
+                          updateCustomReportFileName(selectedSynthesisFiles);
+                        }}
+                        style={{
+                          padding: '4px 10px',
+                          fontSize: '11px',
+                          border: 'none',
+                          borderRadius: '4px',
+                          backgroundColor: useCustomRange ? 'var(--accent-color)' : 'transparent',
+                          color: useCustomRange ? '#ffffff' : 'var(--text-muted)',
+                          cursor: 'pointer',
+                          fontWeight: 'bold',
+                          transition: 'all 0.2s ease'
+                        }}
+                      >
+                        Custom Selection
+                      </button>
+                    </div>
+
+                    {!useCustomRange ? (
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>Select Week:</span>
+                        <select
+                          value={selectedWeek}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setSelectedWeek(val);
+                            if (val) {
+                              const [_, end] = val.split('|');
+                              setWeeklySaveFileName(`weekly_synthesis_${end.replace(/-/g, '_')}.md`);
+                            }
+                          }}
+                          style={{ backgroundColor: 'var(--bg-input)', border: '1px solid var(--border-color)', color: 'var(--text-white)', fontSize: '12px', padding: '6px 12px', borderRadius: '4px', outline: 'none' }}
+                        >
+                          {weeksList.map(w => (
+                            <option key={`${w.start}|${w.end}`} value={`${w.start}|${w.end}`}>{w.label}</option>
+                          ))}
+                        </select>
+                      </div>
+                    ) : (
+                      <div className="custom-select-container" style={{ position: 'relative', display: 'inline-block' }}>
+                        <button
+                          onClick={() => setIsCustomDropdownOpen(!isCustomDropdownOpen)}
+                          className="settings-btn"
+                          style={{
+                            padding: '6px 12px',
+                            fontSize: '12px',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '6px',
+                            backgroundColor: 'var(--bg-input)',
+                            border: '1px solid var(--border-color)',
+                            color: 'var(--text-white)',
+                          }}
+                        >
+                          <i className="far fa-calendar-check" style={{ color: 'var(--accent-color)' }}></i>
+                          <span>
+                            {selectedSynthesisFiles.length === trimmedFiles.length
+                              ? 'All Files Selected'
+                              : `${selectedSynthesisFiles.length} of ${trimmedFiles.length} Selected`}
+                          </span>
+                          <i className={`fas fa-chevron-${isCustomDropdownOpen ? 'up' : 'down'}`} style={{ fontSize: '10px', marginLeft: '4px' }}></i>
+                        </button>
+                        
+                        {isCustomDropdownOpen && (
+                          <div style={{
+                            position: 'absolute',
+                            top: '100%',
+                            left: '0',
+                            marginTop: '6px',
+                            zIndex: 1000,
+                            minWidth: '280px',
+                            maxHeight: '300px',
+                            overflowY: 'auto',
+                            backgroundColor: 'var(--card-bg)',
+                            border: '1px solid var(--border-color)',
+                            borderRadius: '8px',
+                            boxShadow: '0 10px 25px -5px rgba(0, 0, 0, 0.3), 0 8px 10px -6px rgba(0, 0, 0, 0.3)',
+                            padding: '8px',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: '4px'
+                          }}>
+                            {/* Select All Option */}
+                            <label style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: '8px',
+                              padding: '6px 8px',
+                              borderRadius: '4px',
+                              cursor: 'pointer',
+                              color: 'var(--text-white)',
+                              fontSize: '11.5px',
+                              fontWeight: 'bold',
+                              borderBottom: '1px solid var(--border-color)',
+                              marginBottom: '4px',
+                              backgroundColor: 'rgba(255,255,255,0.02)'
+                            }}>
+                              <input
+                                type="checkbox"
+                                checked={trimmedFiles.length > 0 && selectedSynthesisFiles.length === trimmedFiles.length}
+                                onChange={(e) => {
+                                  if (e.target.checked) {
+                                    const all = trimmedFiles.map(f => f.name);
+                                    setSelectedSynthesisFiles(all);
+                                    updateCustomReportFileName(all);
+                                  } else {
+                                    setSelectedSynthesisFiles([]);
+                                    updateCustomReportFileName([]);
+                                  }
+                                }}
+                                style={{ accentColor: 'var(--accent-color)' }}
+                              />
+                              <span>[Select All Files]</span>
+                            </label>
+
+                            {/* List of Files */}
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', overflowY: 'auto' }}>
+                              {sortFiles(trimmedFiles, 'name-desc').map(file => {
+                                const isChecked = selectedSynthesisFiles.includes(file.name);
+                                return (
+                                  <label
+                                    key={file.name}
+                                    style={{
+                                      display: 'flex',
+                                      alignItems: 'center',
+                                      gap: '8px',
+                                      padding: '5px 8px',
+                                      borderRadius: '4px',
+                                      cursor: 'pointer',
+                                      color: isChecked ? 'var(--text-white)' : 'var(--text-muted)',
+                                      fontSize: '11px',
+                                      backgroundColor: isChecked ? 'rgba(255,255,255,0.03)' : 'transparent',
+                                      transition: 'background-color 0.15s ease'
+                                    }}
+                                    onMouseEnter={(e) => e.currentTarget.style.backgroundColor = 'rgba(255,255,255,0.06)'}
+                                    onMouseLeave={(e) => e.currentTarget.style.backgroundColor = isChecked ? 'rgba(255,255,255,0.03)' : 'transparent'}
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      checked={isChecked}
+                                      onChange={(e) => {
+                                        let updated;
+                                        if (e.target.checked) {
+                                          updated = [...selectedSynthesisFiles, file.name];
+                                        } else {
+                                          updated = selectedSynthesisFiles.filter(name => name !== file.name);
+                                        }
+                                        setSelectedSynthesisFiles(updated);
+                                        updateCustomReportFileName(updated);
+                                      }}
+                                      style={{ accentColor: 'var(--accent-color)' }}
+                                    />
+                                    <span>{parseFilenameToDate(file.name)} ({file.name.replace(/^d_/, '')})</span>
+                                  </label>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
 
                     <button
                       onClick={generateWeeklyReport}
-                      disabled={isGeneratingWeekly || !selectedWeek}
+                      disabled={isGeneratingWeekly || (useCustomRange ? (selectedSynthesisFiles.length === 0) : !selectedWeek)}
                       className="settings-btn"
                       style={{ 
                         padding: '6px 16px', 
@@ -3617,12 +4586,32 @@ export default function App() {
                         gap: '6px', 
                         backgroundColor: 'var(--accent-color)', 
                         color: '#ffffff',
-                        opacity: (isGeneratingWeekly || !selectedWeek) ? 0.6 : 1,
-                        cursor: (isGeneratingWeekly || !selectedWeek) ? 'not-allowed' : 'pointer'
+                        opacity: (isGeneratingWeekly || (useCustomRange ? (selectedSynthesisFiles.length === 0) : !selectedWeek)) ? 0.6 : 1,
+                        cursor: (isGeneratingWeekly || (useCustomRange ? (selectedSynthesisFiles.length === 0) : !selectedWeek)) ? 'not-allowed' : 'pointer'
                       }}
                     >
                       <i className={isGeneratingWeekly ? "fas fa-spinner fa-spin" : "fas fa-magic"}></i> 
                       {isGeneratingWeekly ? 'Analyzing...' : 'Generate AI Synthesis'}
+                    </button>
+
+                    <button
+                      onClick={generateWrappedRecap}
+                      disabled={isGeneratingRecap || (useCustomRange ? (selectedSynthesisFiles.length === 0) : !selectedWeek)}
+                      className="settings-btn"
+                      style={{ 
+                        padding: '6px 16px', 
+                        fontSize: '12px', 
+                        display: 'flex', 
+                        alignItems: 'center', 
+                        gap: '6px', 
+                        backgroundColor: '#10b981', 
+                        color: '#ffffff',
+                        opacity: (isGeneratingRecap || (useCustomRange ? (selectedSynthesisFiles.length === 0) : !selectedWeek)) ? 0.6 : 1,
+                        cursor: (isGeneratingRecap || (useCustomRange ? (selectedSynthesisFiles.length === 0) : !selectedWeek)) ? 'not-allowed' : 'pointer'
+                      }}
+                    >
+                      <i className={isGeneratingRecap ? "fas fa-spinner fa-spin" : "fas fa-gift"}></i> 
+                      {isGeneratingRecap ? 'Preparing...' : 'Show Wrapped Recap ✨'}
                     </button>
                   </div>
                 </div>
@@ -3729,24 +4718,84 @@ export default function App() {
                         </div>
                       </div>
 
-                      <textarea
-                        value={weeklyReport}
-                        onChange={(e) => setWeeklyReport(e.target.value)}
-                        style={{
-                          width: '100%',
-                          flex: 1,
-                          minHeight: '380px',
-                          padding: '16px',
-                          backgroundColor: 'var(--bg-main)',
-                          color: 'var(--text-main)',
-                          fontFamily: 'var(--font-mono)',
-                          fontSize: '13px',
-                          lineHeight: '1.6',
-                          border: 'none',
-                          resize: 'none',
-                          outline: 'none'
-                        }}
-                      />
+                      {/* Sub-tabs for Report Editor: Edit vs Preview */}
+                      <div style={{ display: 'flex', borderBottom: '1px solid var(--border-color)', backgroundColor: 'var(--bg-tab-inactive)' }}>
+                        <button 
+                          onClick={() => setWeeklyViewMode('edit')}
+                          style={{
+                            flex: 1,
+                            padding: '8px',
+                            fontSize: '12px',
+                            fontWeight: 'bold',
+                            backgroundColor: weeklyViewMode === 'edit' ? 'var(--bg-main)' : 'transparent',
+                            color: weeklyViewMode === 'edit' ? 'var(--text-white)' : 'var(--text-muted)',
+                            border: 'none',
+                            borderBottom: weeklyViewMode === 'edit' ? '2px solid var(--accent-color)' : 'none',
+                            cursor: 'pointer',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            gap: '6px'
+                          }}
+                        >
+                          <i className="fas fa-pen"></i> Edit Markdown
+                        </button>
+                        <button 
+                          onClick={() => setWeeklyViewMode('preview')}
+                          style={{
+                            flex: 1,
+                            padding: '8px',
+                            fontSize: '12px',
+                            fontWeight: 'bold',
+                            backgroundColor: weeklyViewMode === 'preview' ? 'var(--bg-main)' : 'transparent',
+                            color: weeklyViewMode === 'preview' ? 'var(--text-white)' : 'var(--text-muted)',
+                            border: 'none',
+                            borderBottom: weeklyViewMode === 'preview' ? '2px solid var(--accent-color)' : 'none',
+                            cursor: 'pointer',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            gap: '6px'
+                          }}
+                        >
+                          <i className="fas fa-eye"></i> Rendered Preview
+                        </button>
+                      </div>
+
+                      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', height: '100%' }}>
+                        {weeklyViewMode === 'edit' ? (
+                          <textarea
+                            value={weeklyReport}
+                            onChange={(e) => setWeeklyReport(e.target.value)}
+                            style={{
+                              width: '100%',
+                              flex: 1,
+                              minHeight: '380px',
+                              padding: '16px',
+                              backgroundColor: 'var(--bg-main)',
+                              color: 'var(--text-main)',
+                              fontFamily: 'var(--font-mono)',
+                              fontSize: '13px',
+                              lineHeight: '1.6',
+                              border: 'none',
+                              resize: 'none',
+                              outline: 'none'
+                            }}
+                          />
+                        ) : (
+                          <div 
+                            style={{
+                              padding: '16px 20px',
+                              flex: 1,
+                              overflowY: 'auto',
+                              backgroundColor: 'var(--bg-main)',
+                              color: 'var(--text-main)',
+                              minHeight: '380px'
+                            }}
+                            dangerouslySetInnerHTML={{ __html: renderMarkdown(weeklyReport) }}
+                          />
+                        )}
+                      </div>
                     </div>
                   </div>
                 ) : (
@@ -3758,6 +4807,422 @@ export default function App() {
               </div>
             )}
 
+            {/* TAB: Obsidian-style Interactive Graph View */}
+            {activeTab === 'graph-view' && (
+              <div style={{ maxWidth: '900px', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '16px', height: '100%' }}>
+                <div>
+                  <h2 style={{ color: 'var(--text-white)', fontSize: '22px', fontWeight: '600' }}>Obsidian-Style Interactive Graph</h2>
+                  <p style={{ color: 'var(--text-muted)', fontSize: '13px' }}>A force-directed network showing links between dates, completed habits, and focus areas</p>
+                </div>
+                
+                <div style={{ display: 'flex', gap: '16px', fontSize: '11px', color: 'var(--text-muted)' }}>
+                  <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}><span style={{ width: '10px', height: '10px', backgroundColor: '#3b82f6', borderRadius: '50%' }}></span>Log Date</span>
+                  <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}><span style={{ width: '10px', height: '10px', backgroundColor: '#10b981', borderRadius: '50%' }}></span>Habit</span>
+                  <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}><span style={{ width: '10px', height: '10px', backgroundColor: '#a855f7', borderRadius: '50%' }}></span>Focus Area</span>
+                </div>
+
+                {graphNodes.length === 0 ? (
+                  <div style={{ 
+                    flex: 1, 
+                    display: 'flex', 
+                    alignItems: 'center', 
+                    justifyContent: 'center', 
+                    border: '1px solid var(--border-color)', 
+                    borderRadius: '12px', 
+                    backgroundColor: 'var(--card-bg)', 
+                    minHeight: '400px', 
+                    color: 'var(--text-muted)' 
+                  }}>
+                    No daily logs available. Trim logs to see connections.
+                  </div>
+                ) : (
+                  <div 
+                    style={{ 
+                      border: '1px solid var(--border-color)', 
+                      borderRadius: '12px', 
+                      backgroundColor: 'var(--bg-main)', 
+                      position: 'relative', 
+                      overflow: 'hidden',
+                      height: '600px',
+                      boxShadow: 'inset 0 0 20px rgba(0,0,0,0.5)'
+                    }}
+                  >
+                    <div style={{ position: 'absolute', top: '12px', right: '12px', display: 'flex', gap: '8px', zIndex: 10 }}>
+                      <span style={{ fontSize: '11px', color: 'var(--text-muted)', backgroundColor: 'var(--bg-sidebar)', border: '1px solid var(--border-color)', borderRadius: '4px', padding: '4px 8px', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                        <i className="fas fa-search-plus"></i> Scroll to Zoom • Drag to Pan
+                      </span>
+                      <button 
+                        onClick={() => { setGraphScale(1); setGraphPan({ x: 0, y: 0 }); }}
+                        className="settings-btn"
+                        style={{ padding: '4px 8px', fontSize: '11px', display: 'flex', alignItems: 'center', gap: '4px' }}
+                        title="Reset Graph Position & Zoom"
+                      >
+                        <i className="fas fa-sync-alt"></i> Reset View
+                      </button>
+                    </div>
+
+                    <svg 
+                      ref={svgRef}
+                      viewBox="0 0 800 600" 
+                      style={{ width: '100%', height: '100%', display: 'block', cursor: isPanning ? 'grabbing' : 'grab' }}
+                      onWheel={handleSvgWheel}
+                      onMouseDown={handleSvgMouseDown}
+                      onMouseMove={handleSvgMouseMove}
+                      onMouseUp={handleSvgMouseUp}
+                      onMouseLeave={handleSvgMouseUp}
+                    >
+                      <g transform={`translate(${graphPan.x}, ${graphPan.y}) scale(${graphScale})`}>
+                        {/* Render links */}
+                        {graphLinks.map((link, idx) => {
+                          const source = graphNodes.find(n => n.id === link.source);
+                          const target = graphNodes.find(n => n.id === link.target);
+                          if (!source || !target) return null;
+
+                          const isHovered = hoveredGraphNode && (hoveredGraphNode.id === source.id || hoveredGraphNode.id === target.id);
+
+                          return (
+                            <line
+                              key={`link-${idx}`}
+                              x1={source.x}
+                              y1={source.y}
+                              x2={target.x}
+                              y2={target.y}
+                              stroke={isHovered ? 'var(--accent-color)' : 'var(--border-color)'}
+                              strokeWidth={isHovered ? 2 : 1}
+                              strokeOpacity={isHovered ? 1 : 0.4}
+                              style={{ transition: 'stroke 0.15s, stroke-width 0.15s' }}
+                            />
+                          );
+                        })}
+
+                        {/* Render nodes */}
+                        {graphNodes.map(node => {
+                          const isHovered = hoveredGraphNode && hoveredGraphNode.id === node.id;
+                          const isConnected = hoveredGraphNode && graphLinks.some(l => 
+                            (l.source === node.id && l.target === hoveredGraphNode.id) ||
+                            (l.target === node.id && l.source === hoveredGraphNode.id)
+                          );
+                          
+                          let color = 'var(--accent-color)';
+                          if (node.type === 'date') color = '#3b82f6';
+                          else if (node.type === 'habit') color = '#10b981';
+                          else if (node.type === 'focus') color = '#a855f7';
+
+                          return (
+                            <g 
+                              key={node.id} 
+                              transform={`translate(${node.x}, ${node.y})`}
+                              style={{ cursor: 'pointer' }}
+                              onMouseEnter={() => setHoveredGraphNode(node)}
+                              onMouseLeave={() => setHoveredGraphNode(null)}
+                              onMouseDown={(e) => {
+                                e.stopPropagation(); // Prevent initiating background panning
+                                setDraggedNodeId(node.id);
+                              }}
+                            >
+                              <circle
+                                r={isHovered ? 10 : 7}
+                                fill={isHovered || isConnected ? color : 'var(--bg-sidebar)'}
+                                stroke={color}
+                                strokeWidth={2}
+                                style={{ transition: 'r 0.15s, fill 0.15s' }}
+                              />
+                              <text
+                                y={20}
+                                textAnchor="middle"
+                                fill={isHovered || isConnected ? 'var(--text-white)' : 'var(--text-muted)'}
+                                fontSize="10"
+                                fontWeight={(isHovered || isConnected) ? 'bold' : 'normal'}
+                                style={{ 
+                                  userSelect: 'none', 
+                                  pointerEvents: 'none', 
+                                  transition: 'fill 0.15s, font-weight 0.15s',
+                                  backgroundColor: 'var(--bg-main)',
+                                  padding: '2px'
+                                }}
+                              >
+                                {node.label}
+                              </text>
+                            </g>
+                          );
+                        })}
+                      </g>
+                    </svg>
+
+                    {/* Info panel on active hover */}
+                    {hoveredGraphNode && (
+                      <div style={{
+                        position: 'absolute',
+                        bottom: '16px',
+                        left: '16px',
+                        backgroundColor: 'var(--bg-sidebar)',
+                        border: '1px solid var(--border-color)',
+                        borderRadius: '6px',
+                        padding: '10px 14px',
+                        boxShadow: '0 4px 12px rgba(0,0,0,0.3)',
+                        maxWidth: '300px',
+                        fontSize: '12px',
+                        color: 'var(--text-main)',
+                        pointerEvents: 'none',
+                        animation: 'fadeIn 0.15s ease-out'
+                      }}>
+                        <div style={{ fontWeight: 'bold', color: 'var(--text-white)', marginBottom: '4px', textTransform: 'capitalize' }}>
+                          {hoveredGraphNode.type}: {hoveredGraphNode.id}
+                        </div>
+                        {(() => {
+                          const connected = graphNodes.filter(n => 
+                            graphLinks.some(l => 
+                              (l.source === n.id && l.target === hoveredGraphNode.id) ||
+                              (l.target === n.id && l.source === hoveredGraphNode.id)
+                            )
+                          );
+                          return (
+                            <div>
+                              <div style={{ color: 'var(--text-muted)', marginBottom: '4px' }}>Connected items ({connected.length}):</div>
+                              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px' }}>
+                                {connected.map(c => (
+                                  <span key={c.id} style={{ 
+                                    backgroundColor: 'var(--bg-main)', 
+                                    border: '1px solid var(--border-color)',
+                                    borderRadius: '4px',
+                                    padding: '2px 6px',
+                                    fontSize: '10px',
+                                    color: 'var(--text-white)'
+                                  }}>
+                                    {c.label}
+                                  </span>
+                                ))}
+                              </div>
+                            </div>
+                          );
+                        })()}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* TAB: SQL Console */}
+            {activeTab === 'sql-console' && (
+              <div style={{ maxWidth: '1000px', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '20px', height: '100%' }}>
+                <div>
+                  <h2 style={{ color: 'var(--text-white)', fontSize: '20px', fontWeight: '600', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <i className="fas fa-database" style={{ color: '#3b82f6' }}></i> SQL Query Sandbox
+                  </h2>
+                  <p style={{ color: 'var(--text-muted)', fontSize: '13px' }}>Practice your SQL skills and query the localization workspace database directly</p>
+                </div>
+
+                <div style={{ display: 'flex', gap: '20px', alignItems: 'stretch' }}>
+                  {/* Left Column: Schema Reference & Templates (35%) */}
+                  <div style={{ width: '35%', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                    <div style={{ backgroundColor: 'var(--card-bg)', border: '1px solid var(--border-color)', borderRadius: '10px', padding: '16px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                      <h3 style={{ fontSize: '13px', fontWeight: 'bold', color: 'var(--text-white)', borderBottom: '1px solid var(--border-color)', paddingBottom: '6px', margin: 0, display: 'flex', alignItems: 'center', gap: '6px' }}>
+                        <i className="fas fa-sitemap" style={{ color: 'var(--accent-color)' }}></i> Database Schema
+                      </h3>
+                      
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                        <div>
+                          <div style={{ fontWeight: 'bold', fontSize: '11px', color: 'var(--text-white)', fontFamily: 'var(--font-mono)' }}>started_items</div>
+                          <div style={{ paddingLeft: '8px', borderLeft: '2px solid var(--border-color)', fontSize: '10.5px', color: 'var(--text-muted)', display: 'flex', flexDirection: 'column', marginTop: '4px', gap: '2px' }}>
+                            <span>id <span style={{ opacity: 0.5 }}>INTEGER PRIMARY KEY</span></span>
+                            <span>name <span style={{ opacity: 0.5 }}>TEXT UNIQUE</span></span>
+                            <span>description <span style={{ opacity: 0.5 }}>TEXT</span></span>
+                            <span>date_started <span style={{ opacity: 0.5 }}>TEXT</span></span>
+                            <span>date_last_active <span style={{ opacity: 0.5 }}>TEXT</span></span>
+                            <span>status <span style={{ opacity: 0.5 }}>TEXT (active/paused/completed)</span></span>
+                          </div>
+                        </div>
+
+                        <div>
+                          <div style={{ fontWeight: 'bold', fontSize: '11px', color: 'var(--text-white)', fontFamily: 'var(--font-mono)' }}>project_backlog</div>
+                          <div style={{ paddingLeft: '8px', borderLeft: '2px solid var(--border-color)', fontSize: '10.5px', color: 'var(--text-muted)', display: 'flex', flexDirection: 'column', marginTop: '4px', gap: '2px' }}>
+                            <span>id <span style={{ opacity: 0.5 }}>INTEGER PRIMARY KEY</span></span>
+                            <span>name <span style={{ opacity: 0.5 }}>TEXT UNIQUE</span></span>
+                            <span>description <span style={{ opacity: 0.5 }}>TEXT</span></span>
+                            <span>date_added <span style={{ opacity: 0.5 }}>TEXT</span></span>
+                            <span>notes <span style={{ opacity: 0.5 }}>TEXT</span></span>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div style={{ backgroundColor: 'var(--card-bg)', border: '1px solid var(--border-color)', borderRadius: '10px', padding: '16px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                      <h3 style={{ fontSize: '13px', fontWeight: 'bold', color: 'var(--text-white)', borderBottom: '1px solid var(--border-color)', paddingBottom: '6px', margin: 0 }}>
+                        Query Templates
+                      </h3>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                        <button 
+                          onClick={() => setSqlQuery('SELECT * FROM started_items ORDER BY date_last_active DESC;')}
+                          className="settings-btn"
+                          style={{ textAlign: 'left', fontSize: '10.5px', padding: '6px 8px', backgroundColor: 'var(--bg-main)', border: '1px solid var(--border-color)', width: '100%', fontFamily: 'var(--font-mono)' }}
+                        >
+                          View all started items
+                        </button>
+                        <button 
+                          onClick={() => setSqlQuery("SELECT * FROM started_items WHERE status = 'active';")}
+                          className="settings-btn"
+                          style={{ textAlign: 'left', fontSize: '10.5px', padding: '6px 8px', backgroundColor: 'var(--bg-main)', border: '1px solid var(--border-color)', width: '100%', fontFamily: 'var(--font-mono)' }}
+                        >
+                          Show active projects
+                        </button>
+                        <button 
+                          onClick={() => setSqlQuery('SELECT * FROM project_backlog;')}
+                          className="settings-btn"
+                          style={{ textAlign: 'left', fontSize: '10.5px', padding: '6px 8px', backgroundColor: 'var(--bg-main)', border: '1px solid var(--border-color)', width: '100%', fontFamily: 'var(--font-mono)' }}
+                        >
+                          View backlog project ideas
+                        </button>
+                        <button 
+                          onClick={() => setSqlQuery("INSERT INTO started_items (name, description, date_started, date_last_active, status) VALUES ('my_new_app', 'Practicing SQL insertions', '2026-06-20', '2026-06-20', 'active');")}
+                          className="settings-btn"
+                          style={{ textAlign: 'left', fontSize: '10.5px', padding: '6px 8px', backgroundColor: 'var(--bg-main)', border: '1px solid var(--border-color)', width: '100%', fontFamily: 'var(--font-mono)' }}
+                        >
+                          Insert new started task
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Right Column: SQL Editor & Output (65%) */}
+                  <div style={{ width: '65%', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                    <div style={{ backgroundColor: 'var(--card-bg)', border: '1px solid var(--border-color)', borderRadius: '10px', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+                      <div style={{ padding: '8px 16px', borderBottom: '1px solid var(--border-color)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', backgroundColor: 'rgba(255,255,255,0.01)' }}>
+                        <span style={{ fontSize: '12px', fontWeight: 'bold', color: 'var(--text-white)', fontFamily: 'var(--font-mono)' }}>SQL Query Editor</span>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                          <span style={{ fontSize: '10px', color: 'var(--text-muted)' }}>History:</span>
+                          <select
+                            onChange={(e) => {
+                              if (e.target.value) setSqlQuery(e.target.value);
+                            }}
+                            defaultValue=""
+                            style={{ backgroundColor: 'var(--bg-input)', border: '1px solid var(--border-color)', color: 'var(--text-white)', fontSize: '10.5px', padding: '3px 6px', borderRadius: '4px', outline: 'none', maxWidth: '160px' }}
+                          >
+                            <option value="" disabled>Recent Queries...</option>
+                            {sqlHistory.map((q, idx) => (
+                              <option key={idx} value={q}>{q.slice(0, 30)}{q.length > 30 ? '...' : ''}</option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+
+                      <div style={{ padding: '14px', position: 'relative' }}>
+                        <textarea
+                          value={sqlQuery}
+                          onChange={(e) => setSqlQuery(e.target.value)}
+                          placeholder="Write your SQL statements here..."
+                          style={{
+                            width: '100%',
+                            height: '140px',
+                            backgroundColor: 'var(--bg-input)',
+                            border: '1px solid var(--border-color)',
+                            borderRadius: '6px',
+                            color: '#6ee7b7', // nice terminal green text
+                            padding: '12px',
+                            fontFamily: 'var(--font-mono)',
+                            fontSize: '12.5px',
+                            lineHeight: '1.5',
+                            outline: 'none',
+                            resize: 'vertical'
+                          }}
+                        />
+                        
+                        <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '10px' }}>
+                          <button
+                            onClick={() => executeSqlQuery()}
+                            disabled={isSqlExecuting}
+                            className="settings-btn"
+                            style={{
+                              backgroundColor: 'var(--accent-color)',
+                              color: '#ffffff',
+                              padding: '6px 18px',
+                              fontSize: '12px',
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: '6px',
+                              cursor: isSqlExecuting ? 'not-allowed' : 'pointer'
+                            }}
+                          >
+                            <i className={isSqlExecuting ? "fas fa-spinner fa-spin" : "fas fa-play"}></i>
+                            {isSqlExecuting ? 'Executing...' : 'Run Query (F8)'}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Results Output Block */}
+                    <div style={{ backgroundColor: 'var(--card-bg)', border: '1px solid var(--border-color)', borderRadius: '10px', display: 'flex', flexDirection: 'column', minHeight: '180px', overflow: 'hidden' }}>
+                      <div style={{ padding: '8px 16px', borderBottom: '1px solid var(--border-color)', fontSize: '11px', fontWeight: 'bold', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                        Output console
+                      </div>
+                      
+                      <div style={{ padding: '16px', flex: 1, overflow: 'auto', display: 'flex', flexDirection: 'column' }}>
+                        {sqlError && (
+                          <div style={{ backgroundColor: 'rgba(239, 68, 68, 0.1)', border: '1px solid #ef4444', color: '#fca5a5', padding: '12px', borderRadius: '6px', fontSize: '12px', fontFamily: 'var(--font-mono)', whiteSpace: 'pre-wrap' }}>
+                            <span style={{ fontWeight: 'bold', display: 'block', marginBottom: '4px' }}><i className="fas fa-exclamation-triangle"></i> Database Error:</span>
+                            {sqlError}
+                          </div>
+                        )}
+
+                        {!sqlError && !sqlResult && (
+                          <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)', fontSize: '12px', padding: '24px 0' }}>
+                            <span>Write a query above and click Run to see the results.</span>
+                          </div>
+                        )}
+
+                        {!sqlError && sqlResult && (
+                          <div>
+                            {sqlResult.type === 'run' ? (
+                              <div style={{ backgroundColor: 'rgba(16, 185, 129, 0.05)', border: '1px solid #10b981', color: '#a7f3d0', padding: '12px', borderRadius: '6px', fontSize: '12px', fontFamily: 'var(--font-mono)' }}>
+                                <div style={{ fontWeight: 'bold' }}><i className="fas fa-check-circle"></i> Query Executed Successfully!</div>
+                                <div style={{ marginTop: '6px', display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                                  <span>Rows affected (changes): {sqlResult.changes}</span>
+                                  {sqlResult.lastID !== undefined && sqlResult.lastID !== 0 && (
+                                    <span>Last Insert ID: {sqlResult.lastID}</span>
+                                  )}
+                                </div>
+                              </div>
+                            ) : (
+                              <div>
+                                {sqlResult.rows.length === 0 ? (
+                                  <div style={{ color: 'var(--text-muted)', fontSize: '12px', fontStyle: 'italic' }}>
+                                    Query completed, but returned 0 rows.
+                                  </div>
+                                ) : (
+                                  <div style={{ overflowX: 'auto' }}>
+                                    <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '11.5px', fontFamily: 'var(--font-mono)' }}>
+                                      <thead>
+                                        <tr style={{ borderBottom: '2px solid var(--border-color)', textAlign: 'left' }}>
+                                          {Object.keys(sqlResult.rows[0]).map((col, idx) => (
+                                            <th key={idx} style={{ padding: '6px 8px', color: 'var(--text-white)', fontWeight: 'bold' }}>{col}</th>
+                                          ))}
+                                        </tr>
+                                      </thead>
+                                      <tbody>
+                                        {sqlResult.rows.map((row, rowIdx) => (
+                                          <tr key={rowIdx} style={{ borderBottom: '1px solid var(--border-color)', backgroundColor: rowIdx % 2 === 1 ? 'rgba(255,255,255,0.01)' : 'transparent' }}>
+                                            {Object.values(row).map((val, valIdx) => (
+                                              <td key={valIdx} style={{ padding: '6px 8px', color: 'var(--text-main)', whiteSpace: 'nowrap' }}>
+                                                {val === null ? <span style={{ color: 'var(--text-muted)', fontStyle: 'italic' }}>NULL</span> : String(val)}
+                                              </td>
+                                            ))}
+                                          </tr>
+                                        ))}
+                                      </tbody>
+                                    </table>
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
             {/* TAB: Custom Single File Viewer/Editor */}
             {activeTab.includes(':') && (
               <div style={{ maxWidth: '800px', margin: '0 auto', display: 'flex', flexDirection: 'column', height: '100%' }}>
@@ -3766,7 +5231,7 @@ export default function App() {
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', borderBottom: '1px solid var(--border-color)', paddingBottom: '10px' }}>
                   <div>
                     <h3 style={{ color: 'var(--text-white)', margin: 0 }}>{viewedFileName}</h3>
-                    <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Location: {settings[viewedFileFolder]}</span>
+                    <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Location: {viewedFileFolder === 'root' ? './' : settings[viewedFileFolder]}</span>
                   </div>
 
                   <div style={{ display: 'flex', gap: '8px' }}>
@@ -4110,6 +5575,333 @@ export default function App() {
           </div>
         );
       })()}
+
+      {/* Spotify-Wrapped Style Review Recap Overlay */}
+      {isRecapOpen && recapData && (
+        <div style={{
+          position: 'fixed',
+          top: 0,
+          left: 0,
+          width: '100vw',
+          height: '100vh',
+          backgroundColor: 'rgba(5, 5, 5, 0.98)', 
+          backgroundImage: 'radial-gradient(circle at center, rgba(16, 185, 129, 0.15) 0%, rgba(5,5,5,1) 70%)', 
+          color: '#ffffff',
+          zIndex: 10000,
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          justifyContent: 'center',
+          padding: '24px',
+          fontFamily: "'Outfit', 'Inter', sans-serif"
+        }}>
+          <style>{`
+            @keyframes playProgress {
+              from { width: 0%; }
+              to { width: 100%; }
+            }
+            @keyframes fadeIn {
+              from { opacity: 0; transform: translateY(10px); }
+              to { opacity: 1; transform: translateY(0); }
+            }
+          `}</style>
+
+          {/* Header Progress Bars */}
+          <div style={{ width: '100%', maxWidth: '600px', display: 'flex', gap: '6px', marginBottom: '30px' }}>
+            {[0, 1, 2, 3, 4].map((slideIndex) => (
+              <div 
+                key={slideIndex} 
+                style={{ 
+                  flex: 1, 
+                  height: '4px', 
+                  backgroundColor: slideIndex < currentRecapSlide 
+                    ? '#10b981' 
+                    : slideIndex === currentRecapSlide 
+                      ? 'rgba(16, 185, 129, 0.4)' 
+                      : 'rgba(255,255,255,0.1)', 
+                  borderRadius: '2px',
+                  overflow: 'hidden'
+                }}
+              >
+                {slideIndex === currentRecapSlide && (
+                  <div style={{ 
+                    height: '100%', 
+                    width: '100%', 
+                    backgroundColor: '#10b981',
+                    animation: 'playProgress 8s linear forwards' 
+                  }} />
+                )}
+              </div>
+            ))}
+          </div>
+
+          {/* Close button */}
+          <button 
+            onClick={() => setIsRecapOpen(false)}
+            style={{ position: 'absolute', top: '24px', right: '24px', background: 'none', border: 'none', color: 'rgba(255,255,255,0.6)', cursor: 'pointer', fontSize: '20px' }}
+            onMouseEnter={(e) => e.currentTarget.style.color = '#ffffff'}
+            onMouseLeave={(e) => e.currentTarget.style.color = 'rgba(255,255,255,0.6)'}
+          >
+            <i className="fas fa-times"></i>
+          </button>
+
+          {/* Stories Slides Container */}
+          <div style={{ 
+            width: '100%', 
+            maxWidth: '600px', 
+            height: '70vh', 
+            display: 'flex', 
+            flexDirection: 'column', 
+            justifyContent: 'center', 
+            textAlign: 'center',
+            position: 'relative'
+          }}>
+            {/* SLIDE 0: Welcome & Period Slogan Vibe */}
+            {currentRecapSlide === 0 && (
+              <div style={{ animation: 'fadeIn 0.6s ease-out' }}>
+                <div style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: '80px', height: '80px', borderRadius: '50%', backgroundColor: 'rgba(16, 185, 129, 0.1)', border: '2px solid #10b981', marginBottom: '24px' }}>
+                  <i className="fas fa-history fa-2x" style={{ color: '#10b981' }}></i>
+                </div>
+                <h1 style={{ fontSize: '32px', fontWeight: '800', lineHeight: '1.2', letterSpacing: '-0.02em', margin: '0 0 16px 0', color: '#ffffff' }}>
+                  Your Review Recap is Ready!
+                </h1>
+                <p style={{ color: 'var(--text-muted)', fontSize: '15px', maxWidth: '400px', margin: '0 auto 40px auto' }}>
+                  A Spotify Wrapped style look back at your intentions, targets, and milestones.
+                </p>
+                <div style={{ 
+                  backgroundColor: 'rgba(255,255,255,0.02)', 
+                  border: '1px dashed rgba(16, 185, 129, 0.3)', 
+                  borderRadius: '12px', 
+                  padding: '24px 16px', 
+                  fontSize: '18px', 
+                  fontWeight: 'bold', 
+                  fontStyle: 'italic',
+                  color: '#6ee7b7', 
+                  textShadow: '0 0 10px rgba(110, 231, 183, 0.2)' 
+                }}>
+                  "{recapData.recap.wrappedVibe || 'Finding your review vibe...'}"
+                </div>
+              </div>
+            )}
+
+            {/* SLIDE 1: Intention vs Reality */}
+            {currentRecapSlide === 1 && (
+              <div style={{ animation: 'fadeIn 0.6s ease-out', display: 'flex', flexDirection: 'column', gap: '20px' }}>
+                <h2 style={{ fontSize: '13px', color: '#10b981', textTransform: 'uppercase', letterSpacing: '0.1em', fontWeight: '800' }}>
+                  <i className="fas fa-bullseye"></i> Focus & Time Allocations
+                </h2>
+                
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '16px', textAlign: 'left', backgroundColor: 'rgba(255,255,255,0.02)', border: '1px solid rgba(255,255,255,0.05)', borderRadius: '12px', padding: '20px' }}>
+                  <div>
+                    <span style={{ fontSize: '11px', color: 'var(--text-muted)', textTransform: 'uppercase', fontWeight: 'bold' }}>Planned Targets:</span>
+                    <p style={{ color: 'var(--text-white)', fontSize: '14px', marginTop: '4px', lineHeight: '1.4' }}>{recapData.recap.focusComparison.planned}</p>
+                  </div>
+                  
+                  <div style={{ borderTop: '1px solid rgba(255,255,255,0.05)', paddingTop: '14px' }}>
+                    <span style={{ fontSize: '11px', color: 'var(--text-muted)', textTransform: 'uppercase', fontWeight: 'bold' }}>Actual Actions:</span>
+                    <p style={{ color: 'var(--text-white)', fontSize: '14px', marginTop: '4px', lineHeight: '1.4' }}>{recapData.recap.focusComparison.actual}</p>
+                  </div>
+                </div>
+
+                <div style={{ 
+                  backgroundColor: 'rgba(16, 185, 129, 0.05)', 
+                  border: '1px solid rgba(16, 185, 129, 0.2)', 
+                  borderRadius: '12px', 
+                  padding: '16px', 
+                  fontSize: '14px', 
+                  lineHeight: '1.5',
+                  color: '#6ee7b7' 
+                }}>
+                  {recapData.recap.focusComparison.evaluation}
+                </div>
+              </div>
+            )}
+
+            {/* SLIDE 2: Milestones Audit */}
+            {currentRecapSlide === 2 && (
+              <div style={{ animation: 'fadeIn 0.6s ease-out', display: 'flex', flexDirection: 'column', gap: '16px', height: '100%', justifyContent: 'center' }}>
+                <h2 style={{ fontSize: '13px', color: '#10b981', textTransform: 'uppercase', letterSpacing: '0.1em', fontWeight: '800' }}>
+                  <i className="fas fa-trophy"></i> Milestones Evaluation
+                </h2>
+                
+                <div style={{ 
+                  display: 'flex', 
+                  flexDirection: 'column', 
+                  gap: '10px', 
+                  textAlign: 'left', 
+                  maxHeight: '50vh', 
+                  overflowY: 'auto', 
+                  paddingRight: '6px'
+                }}>
+                  {recapData.recap.milestones.map((m, idx) => (
+                    <div 
+                      key={idx} 
+                      style={{ 
+                        backgroundColor: 'rgba(255,255,255,0.02)', 
+                        border: `1px solid ${m.status === 'achieved' ? 'rgba(16, 185, 129, 0.2)' : 'rgba(239, 68, 68, 0.15)'}`, 
+                        borderRadius: '10px', 
+                        padding: '14px',
+                        display: 'flex',
+                        gap: '12px',
+                        alignItems: 'flex-start'
+                      }}
+                    >
+                      <span style={{ 
+                        display: 'flex', 
+                        alignItems: 'center', 
+                        justifyContent: 'center', 
+                        width: '24px', 
+                        height: '24px', 
+                        borderRadius: '50%', 
+                        backgroundColor: m.status === 'achieved' ? 'rgba(16, 185, 129, 0.1)' : 'rgba(239, 68, 68, 0.1)', 
+                        color: m.status === 'achieved' ? '#10b981' : '#ef4444',
+                        flexShrink: 0
+                      }}>
+                        <i className={m.status === 'achieved' ? "fas fa-check" : "fas fa-times"} style={{ fontSize: '11px' }}></i>
+                      </span>
+                      <div>
+                        <div style={{ fontWeight: 'bold', fontSize: '13px', color: 'var(--text-white)' }}>{m.milestone}</div>
+                        <div style={{ fontSize: '11.5px', color: 'var(--text-muted)', marginTop: '4px', lineHeight: '1.4' }}>{m.reason}</div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* SLIDE 3: Reminders & Forgotten Initiatives */}
+            {currentRecapSlide === 3 && (
+              <div style={{ animation: 'fadeIn 0.6s ease-out', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                <h2 style={{ fontSize: '13px', color: '#10b981', textTransform: 'uppercase', letterSpacing: '0.1em', fontWeight: '800' }}>
+                  <i className="fas fa-bell"></i> Reminders (Things you started or noted)
+                </h2>
+                
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', textAlign: 'left', maxHeight: '50vh', overflowY: 'auto' }}>
+                  {recapData.recap.reminders.length === 0 ? (
+                    <div style={{ textAlign: 'center', color: 'var(--text-muted)', fontStyle: 'italic', padding: '40px 0' }}>
+                      No forgotten items found this week. You stayed perfectly on track!
+                    </div>
+                  ) : (
+                    recapData.recap.reminders.map((r, idx) => (
+                      <div 
+                        key={idx} 
+                        style={{ 
+                          backgroundColor: 'rgba(255,255,255,0.02)', 
+                          borderLeft: `4px solid ${r.type === 'initiative' ? '#10b981' : '#f59e0b'}`,
+                          borderRadius: '0 8px 8px 0', 
+                          padding: '14px 18px',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '4px'
+                        }}
+                      >
+                        <span style={{ fontSize: '10px', color: r.type === 'initiative' ? '#6ee7b7' : '#fcd34d', fontWeight: 'bold', textTransform: 'uppercase' }}>
+                          {r.type}
+                        </span>
+                        <p style={{ color: 'var(--text-white)', fontSize: '13.5px', margin: 0, lineHeight: '1.4' }}>{r.text}</p>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* SLIDE 4: Started Initiatives DB (The SQLite View) */}
+            {currentRecapSlide === 4 && (
+              <div style={{ animation: 'fadeIn 0.6s ease-out', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                <h2 style={{ fontSize: '13px', color: '#10b981', textTransform: 'uppercase', letterSpacing: '0.1em', fontWeight: '800' }}>
+                  <i className="fas fa-database"></i> SQLite started_items Database
+                </h2>
+                <p style={{ color: 'var(--text-muted)', fontSize: '11px', margin: 0 }}>These are the initiatives registered in your local database</p>
+                
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', textAlign: 'left', maxHeight: '45vh', overflowY: 'auto', paddingRight: '4px' }}>
+                  {recapData.startedItems.length === 0 ? (
+                    <div style={{ textAlign: 'center', color: 'var(--text-muted)', fontStyle: 'italic', padding: '40px 0' }}>
+                      No active items found in the started_items database. Query or insert new ones in the SQL Console!
+                    </div>
+                  ) : (
+                    recapData.startedItems.map((item, idx) => (
+                      <div 
+                        key={idx} 
+                        style={{ 
+                          backgroundColor: 'rgba(255,255,255,0.02)', 
+                          border: '1px solid rgba(255,255,255,0.05)',
+                          borderRadius: '8px', 
+                          padding: '12px 16px',
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          gap: '12px'
+                        }}
+                      >
+                        <div>
+                          <div style={{ fontWeight: 'bold', fontSize: '13px', color: 'var(--text-white)', fontFamily: 'var(--font-mono)' }}>{item.name}</div>
+                          <div style={{ fontSize: '11.5px', color: 'var(--text-muted)', marginTop: '2px' }}>{item.description}</div>
+                          <div style={{ fontSize: '10px', color: 'rgba(255,255,255,0.4)', marginTop: '4px' }}>Active since: {item.date_started}</div>
+                        </div>
+                        <span style={{ 
+                          fontSize: '10px', 
+                          fontWeight: 'bold', 
+                          padding: '2px 8px', 
+                          borderRadius: '20px', 
+                          backgroundColor: item.status === 'active' ? 'rgba(16, 185, 129, 0.1)' : 'rgba(255, 255, 255, 0.05)',
+                          color: item.status === 'active' ? '#10b981' : 'var(--text-muted)',
+                          border: `1px solid ${item.status === 'active' ? 'rgba(16,185,129,0.3)' : 'rgba(255,255,255,0.1)'}`
+                        }}>
+                          {item.status}
+                        </span>
+                      </div>
+                    ))
+                  )}
+                </div>
+                
+                <div style={{ marginTop: '20px' }}>
+                  <button 
+                    onClick={() => {
+                      setIsRecapOpen(false);
+                      setActiveTab('sql-console');
+                    }}
+                    className="settings-btn"
+                    style={{ fontSize: '11.5px', display: 'inline-flex', gap: '6px', alignItems: 'center', backgroundColor: '#3b82f6', color: '#ffffff', margin: '0 auto' }}
+                  >
+                    <i className="fas fa-code"></i> Open SQL query Console
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Navigation Controls */}
+          <div style={{ display: 'flex', width: '100%', maxWidth: '600px', justifyContent: 'space-between', marginTop: '30px' }}>
+            <button
+              onClick={() => setCurrentRecapSlide(prev => Math.max(0, prev - 1))}
+              disabled={currentRecapSlide === 0}
+              className="settings-btn"
+              style={{ padding: '8px 18px', fontSize: '12px', display: 'flex', alignItems: 'center', gap: '6px', background: 'none', border: '1px solid rgba(255,255,255,0.1)', color: currentRecapSlide === 0 ? 'rgba(255,255,255,0.2)' : 'var(--text-white)', cursor: currentRecapSlide === 0 ? 'not-allowed' : 'pointer' }}
+            >
+              <i className="fas fa-chevron-left"></i> Back
+            </button>
+
+            {currentRecapSlide < 4 ? (
+              <button
+                onClick={() => setCurrentRecapSlide(prev => Math.min(4, prev + 1))}
+                className="settings-btn"
+                style={{ padding: '8px 20px', fontSize: '12px', display: 'flex', alignItems: 'center', gap: '6px', backgroundColor: '#10b981', color: '#ffffff' }}
+              >
+                Next <i className="fas fa-chevron-right"></i>
+              </button>
+            ) : (
+              <button
+                onClick={() => setIsRecapOpen(false)}
+                className="settings-btn"
+                style={{ padding: '8px 20px', fontSize: '12px', display: 'flex', alignItems: 'center', gap: '6px', backgroundColor: '#a855f7', color: '#ffffff' }}
+              >
+                Close Recap <i className="fas fa-check"></i>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
     </div>
   );
