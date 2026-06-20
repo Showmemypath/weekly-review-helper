@@ -3640,6 +3640,26 @@ export default function App() {
                         Raw Markdown
                       </button>
                       <button 
+                        onClick={() => setLightboxViewMode('aiJson')}
+                        style={{
+                          padding: '4px 8px',
+                          borderRadius: '4px',
+                          fontSize: '11px',
+                          cursor: 'pointer',
+                          backgroundColor: lightboxViewMode === 'aiJson' ? 'var(--accent-color)' : 'var(--bg-sidebar)',
+                          border: '1px solid var(--border-color)',
+                          color: lightboxViewMode === 'aiJson' ? '#ffffff' : 'var(--text-muted)',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          width: '28px',
+                          height: '24px'
+                        }}
+                        title="View AI JSON Data"
+                      >
+                        <i className="fas fa-code"></i>
+                      </button>
+                      <button 
                         onClick={() => runAIAnalysis(activeLog.fileName)}
                         style={{
                           padding: '4px 10px',
@@ -3722,6 +3742,15 @@ export default function App() {
                       ) : (
                         <span style={{ color: 'var(--text-muted)' }}>No timeline entries found in this log.</span>
                       )
+                    ) : lightboxViewMode === 'aiJson' ? (
+                      <div style={{ whiteSpace: 'pre-wrap', fontFamily: 'var(--font-mono)', fontSize: `${Math.max(11, lightboxFontSize - 2)}px`, color: '#f59e0b', backgroundColor: 'rgba(0,0,0,0.15)', padding: '12px', borderRadius: '6px', border: '1px solid var(--border-color)', lineHeight: '1.4' }}>
+                        {JSON.stringify({
+                          timeAllocation: activeLog.timeAllocation,
+                          habits: activeLog.habits,
+                          focusAreas: activeLog.focusAreas,
+                          isFallback: activeLog.isFallback
+                        }, null, 2)}
+                      </div>
                     ) : (
                       <div style={{ whiteSpace: 'pre-wrap', fontFamily: 'var(--font-mono)', fontSize: `${lightboxFontSize}px` }}>
                         {rawLogTextContent || "No raw content loaded."}
