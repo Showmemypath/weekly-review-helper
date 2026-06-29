@@ -81,6 +81,7 @@ export default function App() {
   const [reportWidgets, setReportWidgets] = useState([]);
   const [reportHabits, setReportHabits] = useState([]);
   const [showDashboardConfig, setShowDashboardConfig] = useState(false);
+  const [editingHabit, setEditingHabit] = useState(null);
 
   // Active view file state
   const [viewedFileContent, setViewedFileContent] = useState('');
@@ -1213,25 +1214,40 @@ export default function App() {
     }
   };
 
-  const runAIAnalysis = (fileName = null) => {
+  const runAIAnalysis = (fileName = null, forceAll = false) => {
     const actualFileName = (fileName && typeof fileName === 'string') ? fileName : null;
 
     if (!actualFileName) {
-      const confirmAll = window.confirm("This will re-run AI analysis on ALL daily logs, which may consume a lot of your API quota. Are you sure you want to proceed?");
-      if (!confirmAll) return;
+      if (forceAll) {
+        const confirmAll = window.confirm("This will FORCE re-analyze ALL daily logs with AI, regardless of cache or previous results. This may consume a lot of API quota. Are you sure you want to proceed?");
+        if (!confirmAll) return;
 
-      const allFiles = reportInsights.map(d => d.fileName).filter(Boolean);
-      if (allFiles.length === 0) {
-        showNotification("No logs available to analyze", "info");
-        return;
+        const allFiles = reportInsights.map(d => d.fileName).filter(Boolean);
+        if (allFiles.length === 0) {
+          showNotification("No logs available to analyze", "info");
+          return;
+        }
+        
+        // Stop current processing to reset queue
+        setIsAnalyzing(false);
+        setAnalysisQueue(allFiles);
+        setHasAutoEnqueued(true);
+        setIsAnalyzing(true);
+        showNotification(`Enqueued all ${allFiles.length} logs for full AI re-analysis`, 'info');
+      } else {
+        // Smart AI Sync: Only analyze logs that are fallback (unanalyzed or changed)
+        const unanalyzedFiles = reportInsights.filter(d => d.isFallback).map(d => d.fileName).filter(Boolean);
+        if (unanalyzedFiles.length === 0) {
+          showNotification("All logs are already analyzed by AI and up-to-date! ✨", "success");
+          return;
+        }
+
+        setIsAnalyzing(false);
+        setAnalysisQueue(unanalyzedFiles);
+        setHasAutoEnqueued(true);
+        setIsAnalyzing(true);
+        showNotification(`Enqueued ${unanalyzedFiles.length} new/changed log(s) for AI analysis`, 'info');
       }
-      
-      // Stop current processing to reset queue
-      setIsAnalyzing(false);
-      setAnalysisQueue(allFiles);
-      setHasAutoEnqueued(true);
-      setIsAnalyzing(true);
-      showNotification(`Enqueued ${allFiles.length} logs for sequential AI analysis`, 'info');
     } else {
       // Enqueue a single file
       setAnalysisQueue(prev => {
@@ -2599,6 +2615,107 @@ export default function App() {
         </div>
       )}
 
+      {/* Habit Keywords Editing Modal */}
+      {editingHabit && (
+        <div className="lightbox-overlay" style={{ zIndex: 1100, display: 'flex', justifyContent: 'center', alignItems: 'center' }}>
+          <form 
+            onSubmit={(e) => {
+              e.preventDefault();
+              const formData = new FormData(e.target);
+              const keywordsRaw = formData.get('keywords')?.trim();
+              const newKeywords = keywordsRaw ? keywordsRaw.split(',').map(k => k.trim()).filter(Boolean) : [editingHabit.name.toLowerCase()];
+              
+              const updatedHabits = reportHabits.map(h => h.key === editingHabit.key ? { ...h, keywords: newKeywords } : h);
+              saveReportConfig(reportWidgets, updatedHabits);
+              setEditingHabit(null);
+            }}
+            className="lightbox-content" 
+            style={{ 
+              maxWidth: '460px', 
+              padding: '24px', 
+              display: 'flex', 
+              flexDirection: 'column', 
+              gap: '16px',
+              backgroundColor: 'var(--bg-sidebar)',
+              border: '1px solid var(--border-color)',
+              boxShadow: '0 10px 30px rgba(0,0,0,0.5)',
+              borderRadius: '8px'
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--border-color)', paddingBottom: '10px' }}>
+              <h3 style={{ color: 'var(--text-white)', fontSize: '16px', fontWeight: '600', margin: 0, display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <span>{editingHabit.icon}</span> Edit Keywords for {editingHabit.name}
+              </h3>
+              <button 
+                type="button"
+                onClick={() => setEditingHabit(null)} 
+                style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: '16px' }}
+              >
+                <i className="fas fa-times"></i>
+              </button>
+            </div>
+            
+            <p style={{ color: 'var(--text-muted)', fontSize: '12px', lineHeight: '1.5', margin: 0 }}>
+              Specify search keywords (comma separated). When logs are analyzed, entries will be matched against these terms to calculate compliance streaks.
+            </p>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+              <span style={{ fontSize: '11px', fontWeight: 'bold', color: 'var(--text-white)' }}>Keywords</span>
+              <input 
+                type="text" 
+                name="keywords"
+                defaultValue={Array.isArray(editingHabit.keywords) ? editingHabit.keywords.join(', ') : editingHabit.keywords}
+                className="settings-input"
+                autoFocus
+                style={{
+                  width: '100%',
+                  backgroundColor: 'var(--bg-input)',
+                  border: '1px solid var(--border-color)',
+                  color: 'var(--text-white)',
+                  padding: '8px 12px',
+                  borderRadius: '4px',
+                  fontSize: '13px',
+                  fontFamily: 'var(--font-mono)',
+                  outline: 'none'
+                }}
+              />
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '8px' }}>
+              <button 
+                type="button"
+                onClick={() => setEditingHabit(null)} 
+                className="settings-btn" 
+                style={{ 
+                  backgroundColor: 'transparent', 
+                  border: '1px solid var(--border-color)', 
+                  color: 'var(--text-main)', 
+                  padding: '6px 14px',
+                  fontSize: '12.5px',
+                  cursor: 'pointer'
+                }}
+              >
+                Cancel
+              </button>
+              <button 
+                type="submit"
+                className="settings-btn" 
+                style={{ 
+                  backgroundColor: 'var(--accent-color)', 
+                  color: '#ffffff',
+                  padding: '6px 16px',
+                  fontSize: '12.5px',
+                  cursor: 'pointer',
+                  fontWeight: 'bold'
+                }}
+              >
+                Save Keywords
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
       {/* Main layout pane */}
       <div className="main-layout">
         
@@ -3564,11 +3681,20 @@ export default function App() {
                       <i className="fas fa-cog"></i> Configure Dashboard
                     </button>
                     <button 
-                      onClick={runAIAnalysis} 
+                      onClick={() => runAIAnalysis(null, false)} 
                       className="settings-btn" 
                       style={{ padding: '6px 12px', fontSize: '12px', display: 'flex', alignItems: 'center', gap: '6px', backgroundColor: 'var(--accent-color)', color: '#ffffff' }}
+                      title="Analyze only logs that are new, modified, or not yet analyzed by AI"
                     >
-                      <i className="fas fa-magic"></i> AI Re-analyze Logs
+                      <i className="fas fa-magic"></i> AI Sync New & Changed
+                    </button>
+                    <button 
+                      onClick={() => runAIAnalysis(null, true)} 
+                      className="settings-btn" 
+                      style={{ padding: '6px 12px', fontSize: '12px', display: 'flex', alignItems: 'center', gap: '6px', backgroundColor: 'rgba(255,255,255,0.05)', color: 'var(--text-white)', border: '1px solid var(--border-color)' }}
+                      title="Force AI re-analysis on ALL logs regardless of cache"
+                    >
+                      <i className="fas fa-redo-alt"></i> Full AI Re-analysis
                     </button>
                     <button onClick={runTrimmer} className="settings-btn" style={{ padding: '6px 12px', fontSize: '12px', display: 'flex', alignItems: 'center', gap: '6px' }}>
                       <i className="fas fa-sync-alt"></i> Parse & Refresh Logs
@@ -3665,19 +3791,31 @@ export default function App() {
 
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginTop: '6px' }}>
                       {reportHabits.map(habit => (
-                        <div key={habit.key} style={{ display: 'flex', alignItems: 'center', gap: '6px', backgroundColor: 'var(--bg-main)', border: '1px solid var(--border-color)', borderRadius: '4px', padding: '4px 8px', fontSize: '12px' }}>
+                        <div key={habit.key} style={{ display: 'flex', alignItems: 'center', gap: '8px', backgroundColor: 'var(--bg-main)', border: '1px solid var(--border-color)', borderRadius: '4px', padding: '4px 10px', fontSize: '12px' }}>
                           <span>{habit.icon} {habit.name}</span>
-                          <button 
-                            type="button"
-                            onClick={() => {
-                              const updatedHabits = reportHabits.filter(h => h.key !== habit.key);
-                              saveReportConfig(reportWidgets, updatedHabits);
-                            }}
-                            style={{ background: 'none', border: 'none', color: '#ef4444', cursor: 'pointer', padding: '2px', display: 'flex', alignItems: 'center' }}
-                            title="Delete Habit"
-                          >
-                            <i className="fas fa-times"></i>
-                          </button>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '4px', borderLeft: '1px solid var(--border-color)', paddingLeft: '6px', marginLeft: '2px' }}>
+                            <button 
+                              type="button"
+                              onClick={() => setEditingHabit(habit)}
+                              style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', padding: '2px', display: 'flex', alignItems: 'center' }}
+                              title="Edit Keywords"
+                              onMouseEnter={(e) => e.currentTarget.style.color = 'var(--accent-color)'}
+                              onMouseLeave={(e) => e.currentTarget.style.color = 'var(--text-muted)'}
+                            >
+                              <i className="fas fa-pen" style={{ fontSize: '10px' }}></i>
+                            </button>
+                            <button 
+                              type="button"
+                              onClick={() => {
+                                const updatedHabits = reportHabits.filter(h => h.key !== habit.key);
+                                saveReportConfig(reportWidgets, updatedHabits);
+                              }}
+                              style={{ background: 'none', border: 'none', color: '#ef4444', cursor: 'pointer', padding: '2px', display: 'flex', alignItems: 'center' }}
+                              title="Delete Habit"
+                            >
+                              <i className="fas fa-times" style={{ fontSize: '11px' }}></i>
+                            </button>
+                          </div>
                         </div>
                       ))}
                     </div>

@@ -153,8 +153,32 @@ We implemented fixes for all user observations, layout issues, and added new fea
 
 ---
 
+## 13. Modal Button Habit Keywords Editor (Added June 29, 2026)
+- **Clean Compact Habit Chips**:
+  - Restored the lightweight chip pills layout in the **Configure Dashboard** panel to keep the interface clean and uncluttered.
+  - Added a subtle edit pen icon (`<i className="fas fa-pen"></i>`) next to each habit's delete button.
+- **Focused Keywords Editor Modal**:
+  - Clicking the edit pen button opens a focused modal overlay specifically dedicated to editing that habit's keywords in isolation.
+  - Features an auto-focused monospaced text input, description, and explicit **Save Keywords** / **Cancel** buttons.
+  - On submit, saves the new keywords to `.helper_data/report_config.json` via `/api/report` and re-calculates compliance streaks instantly.
+
+---
+
+## 14. Smart AI Sync & Incremental Analysis (Added June 29, 2026)
+- **Automatic Content Hash Tracking**:
+  - The backend generates MD5 content hashes (`${file}_${fileHash}`) for every log entry. Editing or modifying a daily log automatically invalidates its cache.
+- **Smart AI Sync (`AI Sync New & Changed`)**:
+  - Clicking this button (or auto-syncing) filters logs for entries where `isFallback: true` (un-analyzed logs or newly modified files).
+  - If all logs are up-to-date and analyzed, displays a notification without making redundant API calls or wasting quota.
+- **Dedicated Full Analysis Action (`Full AI Re-analysis`)**:
+  - Added a secondary header action button to force a full re-analysis of all logs across your workspace, bypassing cache whenever explicitly desired.
+
+---
+
 ## Verification
 - Verified production build compiles successfully via `npm run build`.
 - Confirmed SQLite queries run correctly, displaying results in output tables.
 - Verified "Show Wrapped Recap ✨" triggers the AI recap overlay and slides render correctly with real goals and log statistics.
 - Verified clicking and editing files in the `Root References` sidebar section successfully saves modifications back to the root folder.
+- Verified clicking the edit pen icon on habit chips opens the focused keywords editing modal and updates streak matching rules upon saving.
+- Verified `AI Sync New & Changed` enqueues only un-analyzed or modified logs, while `Full AI Re-analysis` forces re-processing of all logs.
